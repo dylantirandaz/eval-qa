@@ -43,19 +43,26 @@ class Thresholds:
     bootstrap_seed: int = 0
 
 
+PILLARS: tuple[str, ...] = (
+    "scorer_fuzz",
+    "task_validity",
+    "shortcuts",
+    "splits_leakage",
+    "cohorts_ceilings",
+    "fairness_gaming",
+    "stats_provenance",
+    "transcripts",
+    "contamination",
+)
+
+
 @dataclass
 class AuditConfig:
     target: str = "benchmark"
     adapter: str = "generic"
     adapter_options: dict[str, Any] = field(default_factory=dict)
-    pillars: tuple[str, ...] = (
-        "scorer_fuzz",
-        "shortcuts",
-        "splits_leakage",
-        "cohorts_ceilings",
-        "fairness_gaming",
-        "stats_provenance",
-    )
+    pillars: tuple[str, ...] = PILLARS
+    required_pillars: tuple[str, ...] = ()
     fail_on_warning: bool = False
     thresholds: Thresholds = field(default_factory=Thresholds)
     waivers: list[Waiver] = field(default_factory=list)
@@ -85,12 +92,22 @@ def load_config(path: Path) -> AuditConfig:
             )
         )
 
-    pillars = tuple(raw.get("pillars", AuditConfig.pillars))
+    pillars = tuple(raw.get("pillars", PILLARS))
+    required = tuple(raw.get("required_pillars", ()))
+    unknown_pillars = (set(pillars) | set(required)) - set(PILLARS)
+    if unknown_pillars:
+        raise ValueError(f"Unknown pillar names in {path}: {sorted(unknown_pillars)}")
+    not_selected = set(required) - set(pillars)
+    if not_selected:
+        raise ValueError(
+            f"required_pillars not listed in pillars in {path}: {sorted(not_selected)}"
+        )
     return AuditConfig(
         target=str(raw.get("target", path.parent.name)),
         adapter=str(raw.get("adapter", "generic")),
         adapter_options=dict(raw.get("options", {})),
         pillars=pillars,
+        required_pillars=required,
         fail_on_warning=bool(raw.get("fail_on_warning", False)),
         thresholds=thresholds,
         waivers=waivers,

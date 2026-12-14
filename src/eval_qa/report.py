@@ -21,8 +21,11 @@ def to_markdown(report: AuditReport) -> str:
         f"- **Warnings:** {len(report.warnings)}",
         f"- **Disclosures / Waivers:** {len(report.disclosures)}",
         f"- **Checks run:** {', '.join(report.checks_run) or 'none'}",
-        "",
     ]
+    skipped = report.metadata.get("skipped_pillars") or {}
+    for pillar, reason in sorted(skipped.items()):
+        lines.append(f"- **Skipped `{pillar}`:** {reason}")
+    lines.append("")
     if not report.findings:
         lines.append("No issues found.")
         return "\n".join(lines) + "\n"

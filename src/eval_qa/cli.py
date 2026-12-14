@@ -19,12 +19,19 @@ fail_on_warning = false
 
 pillars = [
   "scorer_fuzz",
+  "task_validity",
   "shortcuts",
   "splits_leakage",
   "cohorts_ceilings",
   "fairness_gaming",
   "stats_provenance",
+  "transcripts",
+  "contamination",
 ]
+
+# Pillars that must actually execute. A required pillar that is skipped for missing inputs fails
+# the gate (QA-GATE-002); a run where nothing executes always fails (QA-GATE-001).
+required_pillars = ["scorer_fuzz", "task_validity", "splits_leakage"]
 
 [options]
 # items_jsonl = "data/items.jsonl"
