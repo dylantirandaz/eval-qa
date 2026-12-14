@@ -6,6 +6,7 @@ from eval_qa.checks.scorer_fuzz import audit_scorer_and_verifier
 from eval_qa.checks.shortcuts import audit_shortcuts_and_selection
 from eval_qa.checks.splits_leakage import audit_splits_and_leakage
 from eval_qa.checks.stats_provenance import audit_stats_and_provenance
+from eval_qa.checks.task_validity import audit_task_validity
 
 __all__ = [
     "audit_cohorts_and_ceilings",
@@ -14,4 +15,5 @@ __all__ = [
     "audit_shortcuts_and_selection",
     "audit_splits_and_leakage",
     "audit_stats_and_provenance",
+    "audit_task_validity",
 ]

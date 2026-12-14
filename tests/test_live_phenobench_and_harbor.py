@@ -126,8 +126,10 @@ def test_live_harbor_adapter_audits_exported_phenobench_verifiers(tmp_path):
         target=cfg.target,
         scorers=loaded["scorers"],
         sandbox=loaded["sandbox"],
+        tasks=loaded["tasks"],
         config=cfg,
     )
+    assert "task_validity" in res.checks_run
     assert res.passed, f"Harbor verifier audit failed: {[f.to_dict() for f in res.blockers]}"
 
 

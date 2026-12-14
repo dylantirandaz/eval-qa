@@ -112,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             scorers=loaded.get("scorers"),
             runs=loaded.get("runs"),
             sandbox=loaded.get("sandbox"),
+            tasks=loaded.get("tasks"),
             config=cfg,
         )
         md = report.to_markdown(res)

@@ -12,6 +12,7 @@ from eval_qa.checks import (
     audit_shortcuts_and_selection,
     audit_splits_and_leakage,
     audit_stats_and_provenance,
+    audit_task_validity,
 )
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.schema import (
@@ -23,6 +24,7 @@ from eval_qa.schema import (
     SandboxSpec,
     ScorerSpec,
     Severity,
+    TaskCheck,
     Waiver,
 )
 
@@ -51,6 +53,7 @@ def _plan_pillars(
     scorers: list[ScorerSpec] | None,
     runs: RunBundle | None,
     sandbox: SandboxSpec | None,
+    tasks: list[TaskCheck] | None,
     th: Thresholds,
 ) -> dict[str, tuple[str | None, Callable[[], list[Finding]]]]:
     """Map each pillar to (skip_reason or None, thunk). A pillar runs only when its inputs exist."""
@@ -60,6 +63,10 @@ def _plan_pillars(
         "scorer_fuzz": (
             None if scorers else "no scorer or verifier supplied",
             lambda: audit_scorer_and_verifier(scorers or []),
+        ),
+        "task_validity": (
+            None if tasks else "no task checks supplied (reference solutions + grader)",
+            lambda: audit_task_validity(tasks, th),
         ),
         "shortcuts": (
             None if dataset is not None and dataset.items else "no dataset items supplied",
@@ -122,6 +129,7 @@ def run_audit(
     scorers: list[ScorerSpec] | None = None,
     runs: RunBundle | None = None,
     sandbox: SandboxSpec | None = None,
+    tasks: list[TaskCheck] | None = None,
     config: AuditConfig | None = None,
 ) -> AuditReport:
     cfg = config or AuditConfig(target=target)
@@ -131,7 +139,7 @@ def run_audit(
     checks_run: list[str] = []
     skipped: dict[str, str] = {}
 
-    plan = _plan_pillars(dataset, scorers, runs, sandbox, th)
+    plan = _plan_pillars(dataset, scorers, runs, sandbox, tasks, th)
     for pillar, (skip_reason, run_pillar) in plan.items():
         if pillar not in selected:
             continue

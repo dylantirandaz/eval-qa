@@ -14,6 +14,9 @@ from eval_qa.schema import Waiver
 class Thresholds:
     """Calibrated defaults chosen to suppress random-noise false positives while catching real defects."""
 
+    # Task validity: cap on end-to-end task checks per run (each may spawn a verifier)
+    max_task_checks: int = 5000
+
     # Pillar 2: Shortcuts & selection bias
     shortcut_min_auroc_gain: float = 0.05
     shortcut_min_logloss_gain: float = 0.03

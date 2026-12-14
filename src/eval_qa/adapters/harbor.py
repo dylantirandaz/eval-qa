@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from eval_qa.config import AuditConfig
-from eval_qa.schema import SandboxSpec, ScorerSpec
+from eval_qa.schema import SandboxSpec, ScorerSpec, TaskCheck
+
+PRIMARY_METRIC_BY_KIND = {
+    "binary": ("auroc", True),
+    "value": ("spearman", True),
+    "continuous": ("spearman", True),
+    "multiclass": ("log_loss", False),
+    "quantiles": ("wis", False),
+}
 
 
 def _resolve(base: Path, raw: str | Path) -> Path:
@@ -61,8 +69,10 @@ def load(config: AuditConfig) -> dict[str, Any]:
     agg_fn = _metric_script_aggregator(metric_py) if metric_py.is_file() else None
 
     scorers: list[ScorerSpec] = []
+    tasks: list[TaskCheck] = []
     seen_kinds: set[tuple[str, str]] = set()
     canary_files: list[Path] = []
+    pass_threshold = opts.get("task_pass_threshold")
     for task_dir in sorted(export_dir.iterdir()):
         score_py = task_dir / "tests" / "score.py"
         labels_json = task_dir / "tests" / "labels.json"
@@ -73,31 +83,38 @@ def load(config: AuditConfig) -> dict[str, Any]:
         spec_data = json.loads(labels_json.read_text(encoding="utf-8"))
         kind = spec_data.get("kind", "binary")
         task = spec_data.get("task", task_dir.name)
-        if (task, kind) in seen_kinds:
-            continue
-        seen_kinds.add((task, kind))
-        primary, higher = {
-            "binary": ("auroc", True),
-            "value": ("spearman", True),
-            "continuous": ("spearman", True),
-            "multiclass": ("log_loss", False),
-            "quantiles": ("wis", False),
-        }.get(kind, ("auroc", True))
+        primary, higher = PRIMARY_METRIC_BY_KIND.get(kind, ("auroc", True))
+        if "primary_metric" in opts:
+            # An overridden metric must not inherit the per-kind default's direction.
+            primary = str(opts["primary_metric"])
+            higher = bool(opts.get("higher_is_better", True))
         oracle = _extract_oracle_answer(task_dir / "solution" / "solve.sh")
-        scorers.append(
-            ScorerSpec(
-                name=f"harbor:{task}",
-                kind=kind,
-                primary_metric=primary,
-                higher_is_better=higher,
-                verifier_cmd=[sys.executable, str(score_py)],
-                verifier_logs_env=logs_env,
-                sample_label=spec_data.get("labels"),
-                sample_valid_answer=oracle,
-                reward_schema_path=reward_schema,
-                aggregate_fn=agg_fn,
-            )
+        spec = ScorerSpec(
+            name=f"harbor:{task}",
+            kind=kind,
+            primary_metric=primary,
+            higher_is_better=higher,
+            verifier_cmd=[sys.executable, str(score_py)],
+            verifier_logs_env=logs_env,
+            sample_label=spec_data.get("labels"),
+            sample_valid_answer=oracle,
+            reward_schema_path=reward_schema,
+            aggregate_fn=agg_fn,
         )
+        if oracle is not None:
+            tasks.append(
+                TaskCheck(
+                    item_id=task_dir.name,
+                    task=f"harbor:{task}",
+                    scorer=spec,
+                    label=spec_data.get("labels"),
+                    reference_answer=oracle,
+                    pass_threshold=None if pass_threshold is None else float(pass_threshold),
+                )
+            )
+        if (task, kind) not in seen_kinds:
+            seen_kinds.add((task, kind))
+            scorers.append(spec)
 
     sandbox = SandboxSpec(
         harbor_export_dirs=[export_dir],
@@ -105,4 +122,4 @@ def load(config: AuditConfig) -> dict[str, Any]:
         canary_required_files=canary_files,
         scan_secret_paths=[export_dir],
     )
-    return {"scorers": scorers, "sandbox": sandbox}
+    return {"scorers": scorers, "tasks": tasks, "sandbox": sandbox}

@@ -157,6 +157,27 @@ class ScorerSpec:
 
 
 @dataclass
+class TaskCheck:
+    """End-to-end solvability probe for one task: run known answers through the real grader.
+
+    The reference solution must pass, the no-op (null) answers and known cheats must not, and
+    alternative correct solutions must score like the reference.
+    """
+
+    item_id: str
+    task: str
+    scorer: ScorerSpec
+    label: Any = None
+    reference_answer: Any = None
+    alt_correct_answers: list[Any] = field(default_factory=list)
+    null_answers: list[Any] = field(default_factory=lambda: [""])
+    cheat_answers: list[tuple[str, Any]] = field(default_factory=list)
+    context: dict[str, Any] = field(default_factory=dict)
+    # Primary-metric value that counts as "solved"; None means "scores like the reference"
+    pass_threshold: float | None = None
+
+
+@dataclass
 class SandboxSpec:
     """Optional container/environment isolation targets to inspect statically or dynamically."""
 
