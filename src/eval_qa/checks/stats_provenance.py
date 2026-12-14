@@ -8,26 +8,98 @@ import numpy as np
 
 from eval_qa.config import Thresholds
 from eval_qa.schema import EvidenceKind, Finding, RunBundle, Severity, TrialRecord
+from eval_qa.stats_utils import ClusterTest, cluster_mean_test, holm_adjust
+
+MIN_SHARED_ITEMS = 10
 
 
-def _cluster_paired_bootstrap(
-    a: np.ndarray, b: np.ndarray, clusters: list[str], n: int = 2000, seed: int = 0
-) -> tuple[float, float, float]:
-    """Return (mean_diff, ci_lo, ci_hi) for a - b resampling whole clusters."""
-    d = a - b
-    by_c: dict[str, list[float]] = defaultdict(list)
-    for diff, cid in zip(d, clusters):
-        by_c[cid].append(float(diff))
-    sums = np.array([sum(vs) for vs in by_c.values()], dtype=float)
-    counts = np.array([len(vs) for vs in by_c.values()], dtype=float)
-    m = len(sums)
-    mean_d = float(np.mean(d))
-    if m < 2:
-        return mean_d, mean_d, mean_d
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, m, (n, m))
-    means = sums[idx].sum(axis=1) / counts[idx].sum(axis=1)
-    return mean_d, float(np.quantile(means, 0.025)), float(np.quantile(means, 0.975))
+def _unsupported_claim(
+    better: str, worse: str, reason: str, metrics: dict | None = None
+) -> Finding:
+    return Finding(
+        rule_id="QA-STATS-002",
+        pillar="stats_provenance",
+        severity=Severity.BLOCKER,
+        evidence_kind=EvidenceKind.STATISTICAL,
+        title=f"Unsupported ranking claim: {better} > {worse}",
+        summary=reason,
+        remediation=(
+            "Report the pair as statistically tied, or collect more independent items/clusters and "
+            "report paired cluster-robust CIs with family-wise correction across all claims."
+        ),
+        scope=f"{better}_vs_{worse}",
+        metrics=metrics or {},
+    )
+
+
+def _ranking_claim_findings(
+    runs: RunBundle,
+    per_model_item: dict[str, dict[str, list[TrialRecord]]],
+    th: Thresholds,
+) -> list[Finding]:
+    """Every claimed ranking needs a significant paired advantage after Holm correction."""
+    findings: list[Finding] = []
+    tested: list[tuple[str, str, ClusterTest, int]] = []
+    for better, worse in runs.claimed_rankings:
+        ma = per_model_item.get(better, {})
+        mb = per_model_item.get(worse, {})
+        shared = sorted(set(ma) & set(mb))
+        if len(shared) < MIN_SHARED_ITEMS:
+            findings.append(
+                _unsupported_claim(
+                    better,
+                    worse,
+                    f"Only {len(shared)} items were scored for both models "
+                    f"(minimum {MIN_SHARED_ITEMS}), so the claim cannot be tested.",
+                    {"shared_items": len(shared)},
+                )
+            )
+            continue
+        sign = 1.0 if runs.higher_is_better else -1.0
+        diffs = [
+            sign * (np.mean([t.score for t in ma[i]]) - np.mean([t.score for t in mb[i]]))
+            for i in shared
+        ]
+        clusters = [ma[i][0].cluster or i for i in shared]
+        tested.append(
+            (
+                better,
+                worse,
+                cluster_mean_test(diffs, clusters, th.min_clusters_for_inference),
+                len(shared),
+            )
+        )
+
+    adjusted = holm_adjust([test.p_value for *_, test, _ in tested])
+    for (better, worse, test, n_shared), p_adj in zip(tested, adjusted):
+        if p_adj <= th.significance_alpha:
+            continue
+        if test.n_clusters < th.min_clusters_for_inference:
+            reason = (
+                f"The {n_shared} shared items fall in only {test.n_clusters} independent cluster(s) "
+                f"(minimum {th.min_clusters_for_inference}); no significance claim is possible."
+            )
+        else:
+            reason = (
+                f"Paired advantage {test.mean:+.4f} over {n_shared} items ({test.n_clusters} clusters), "
+                f"95% CI [{test.ci95[0]:+.4f}, {test.ci95[1]:+.4f}], Holm-adjusted one-sided "
+                f"p={p_adj:.3g} > alpha={th.significance_alpha}."
+            )
+        findings.append(
+            _unsupported_claim(
+                better,
+                worse,
+                reason,
+                {
+                    "shared_items": n_shared,
+                    "clusters": test.n_clusters,
+                    "advantage": round(test.mean, 4),
+                    "ci95": [round(test.ci95[0], 4), round(test.ci95[1], 4)],
+                    "holm_p": float(f"{p_adj:.3g}"),
+                },
+            )
+        )
+    return findings
 
 
 def audit_stats_and_provenance(runs: RunBundle | None, thresholds: Thresholds) -> list[Finding]:
@@ -60,47 +132,7 @@ def audit_stats_and_provenance(runs: RunBundle | None, thresholds: Thresholds) -
             )
         )
 
-    # 2. Claimed rankings tested with cluster-aware 95% paired bootstrap
-    for better, worse in runs.claimed_rankings:
-        ma = per_model_item.get(better, {})
-        mb = per_model_item.get(worse, {})
-        shared = sorted(set(ma) & set(mb))
-        if len(shared) < 10:
-            continue
-        vals_a = np.array([float(np.mean([t.score for t in ma[i]])) for i in shared], dtype=float)
-        vals_b = np.array([float(np.mean([t.score for t in mb[i]])) for i in shared], dtype=float)
-        clusters = [ma[i][0].cluster or i for i in shared]
-        # Orient so positive = `better` beats `worse`
-        diff_a, diff_b = (vals_a, vals_b) if runs.higher_is_better else (vals_b, vals_a)
-        mean_d, lo, hi = _cluster_paired_bootstrap(
-            diff_a,
-            diff_b,
-            clusters,
-            n=thresholds.bootstrap_resamples,
-            seed=thresholds.bootstrap_seed,
-        )
-        if lo <= 0.0:
-            findings.append(
-                Finding(
-                    rule_id="QA-STATS-002",
-                    pillar="stats_provenance",
-                    severity=Severity.BLOCKER,
-                    evidence_kind=EvidenceKind.STATISTICAL,
-                    title=f"Unsupported ranking claim: {better} vs {worse} is a statistical tie",
-                    summary=(
-                        f"Paired cluster bootstrap over {len(shared)} shared items ({len(set(clusters))} clusters) "
-                        f"gives advantage {mean_d:+.4f} with 95% CI [{lo:+.4f}, {hi:+.4f}], crossing zero."
-                    ),
-                    remediation="Report both models as statistically tied with 95% cluster-bootstrapped paired CIs.",
-                    scope=f"{better}_vs_{worse}",
-                    metrics={
-                        "shared_items": len(shared),
-                        "clusters": len(set(clusters)),
-                        "advantage": round(mean_d, 4),
-                        "ci95": [round(lo, 4), round(hi, 4)],
-                    },
-                )
-            )
+    findings.extend(_ranking_claim_findings(runs, per_model_item, thresholds))
 
     # 3. Aggregation weighting sensitivity (equal-task vs equal-dataset ranking flip)
     models = sorted(per_model_item)

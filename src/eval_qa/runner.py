@@ -3,24 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Callable
 
 from eval_qa.checks import (
     audit_cohorts_and_ceilings,
+    audit_contamination,
     audit_fairness_and_gaming,
     audit_scorer_and_verifier,
     audit_shortcuts_and_selection,
     audit_splits_and_leakage,
     audit_stats_and_provenance,
+    audit_task_validity,
+    audit_transcripts,
 )
+from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.schema import (
     AuditReport,
     DatasetBundle,
+    EvidenceKind,
     Finding,
     RunBundle,
     SandboxSpec,
     ScorerSpec,
     Severity,
+    TaskCheck,
     Waiver,
 )
 
@@ -44,6 +52,98 @@ def apply_waivers(findings: list[Finding], waivers: list[Waiver]) -> list[Findin
     return out
 
 
+def _plan_pillars(
+    dataset: DatasetBundle | None,
+    scorers: list[ScorerSpec] | None,
+    runs: RunBundle | None,
+    sandbox: SandboxSpec | None,
+    tasks: list[TaskCheck] | None,
+    th: Thresholds,
+) -> dict[str, tuple[str | None, Callable[[], list[Finding]]]]:
+    """Map each pillar to (skip_reason or None, thunk). A pillar runs only when its inputs exist."""
+    has_runs = runs is not None and bool(runs.trials)
+    no_runs = None if has_runs else "no run trials supplied (trials_jsonl / RunBundle)"
+    return {
+        "scorer_fuzz": (
+            None if scorers else "no scorer or verifier supplied",
+            lambda: audit_scorer_and_verifier(scorers or []),
+        ),
+        "task_validity": (
+            None if tasks else "no task checks supplied (reference solutions + grader)",
+            lambda: audit_task_validity(tasks, th),
+        ),
+        "shortcuts": (
+            None if dataset is not None and dataset.items else "no dataset items supplied",
+            lambda: audit_shortcuts_and_selection(dataset, th),
+        ),
+        "splits_leakage": (
+            None
+            if (dataset is not None and dataset.items) or sandbox is not None
+            else "no dataset items or sandbox spec supplied",
+            lambda: audit_splits_and_leakage(dataset, sandbox, th),
+        ),
+        "cohorts_ceilings": (no_runs, lambda: audit_cohorts_and_ceilings(runs, th)),
+        "fairness_gaming": (no_runs, lambda: audit_fairness_and_gaming(runs, th)),
+        "stats_provenance": (no_runs, lambda: audit_stats_and_provenance(runs, th)),
+        "transcripts": (
+            no_runs
+            or (
+                None
+                if has_transcript_signal(runs)
+                else "trials carry no transcript, error, stop_reason, or success fields"
+            ),
+            lambda: audit_transcripts(runs, th),
+        ),
+        "contamination": (
+            no_runs
+            or (
+                None
+                if has_contamination_signal(runs)
+                else "no canary_guid or model_cutoffs supplied"
+            ),
+            lambda: audit_contamination(runs, th),
+        ),
+    }
+
+
+def _gate_findings(
+    checks_run: list[str], skipped: dict[str, str], required: tuple[str, ...]
+) -> list[Finding]:
+    findings: list[Finding] = []
+    if not checks_run:
+        findings.append(
+            Finding(
+                rule_id="QA-GATE-001",
+                pillar="gate",
+                severity=Severity.BLOCKER,
+                evidence_kind=EvidenceKind.PROOF,
+                title="No QA checks executed",
+                summary=(
+                    "Every selected pillar was skipped because its inputs were missing, so a PASS "
+                    f"would be vacuous. Skipped: {skipped}."
+                ),
+                remediation="Point the adapter at the benchmark's items, scorer, tasks, and/or run trials.",
+                witness={"skipped": skipped},
+            )
+        )
+    for pillar in required:
+        if pillar in skipped:
+            findings.append(
+                Finding(
+                    rule_id="QA-GATE-002",
+                    pillar="gate",
+                    severity=Severity.BLOCKER,
+                    evidence_kind=EvidenceKind.PROOF,
+                    title=f"Required pillar {pillar!r} did not run",
+                    summary=f"{pillar!r} is listed in required_pillars but was skipped: {skipped[pillar]}.",
+                    remediation=f"Supply the inputs {pillar!r} needs, or remove it from required_pillars.",
+                    scope=pillar,
+                    witness={"reason": skipped[pillar]},
+                )
+            )
+    return findings
+
+
 def run_audit(
     target: str = "benchmark",
     *,
@@ -51,6 +151,7 @@ def run_audit(
     scorers: list[ScorerSpec] | None = None,
     runs: RunBundle | None = None,
     sandbox: SandboxSpec | None = None,
+    tasks: list[TaskCheck] | None = None,
     config: AuditConfig | None = None,
 ) -> AuditReport:
     cfg = config or AuditConfig(target=target)
@@ -58,26 +159,21 @@ def run_audit(
     selected = set(cfg.pillars)
     findings: list[Finding] = []
     checks_run: list[str] = []
+    skipped: dict[str, str] = {}
 
-    if "scorer_fuzz" in selected and scorers:
-        checks_run.append("scorer_fuzz")
-        findings.extend(audit_scorer_and_verifier(scorers))
-    if "shortcuts" in selected and dataset is not None:
-        checks_run.append("shortcuts")
-        findings.extend(audit_shortcuts_and_selection(dataset, th))
-    if "splits_leakage" in selected and (dataset is not None or sandbox is not None):
-        checks_run.append("splits_leakage")
-        findings.extend(audit_splits_and_leakage(dataset, sandbox, th))
-    if "cohorts_ceilings" in selected and runs is not None:
-        checks_run.append("cohorts_ceilings")
-        findings.extend(audit_cohorts_and_ceilings(runs, th))
-    if "fairness_gaming" in selected and runs is not None:
-        checks_run.append("fairness_gaming")
-        findings.extend(audit_fairness_and_gaming(runs, th))
-    if "stats_provenance" in selected and runs is not None:
-        checks_run.append("stats_provenance")
-        findings.extend(audit_stats_and_provenance(runs, th))
+    plan = _plan_pillars(dataset, scorers, runs, sandbox, tasks, th)
+    for pillar, (skip_reason, run_pillar) in plan.items():
+        if pillar not in selected:
+            continue
+        if skip_reason is not None:
+            skipped[pillar] = skip_reason
+            continue
+        checks_run.append(pillar)
+        findings.extend(run_pillar())
+    for pillar in sorted(selected - set(plan)):
+        skipped[pillar] = "no inputs supplied for this pillar"
 
+    findings.extend(_gate_findings(checks_run, skipped, cfg.required_pillars))
     findings = apply_waivers(findings, cfg.waivers)
     has_blocker = any(f.severity == Severity.BLOCKER for f in findings)
     has_warning = any(f.severity == Severity.WARNING for f in findings)
@@ -92,5 +188,7 @@ def run_audit(
             "adapter": cfg.adapter,
             "fail_on_warning": cfg.fail_on_warning,
             "waivers_configured": len(cfg.waivers),
+            "skipped_pillars": skipped,
+            "required_pillars": list(cfg.required_pillars),
         },
     )

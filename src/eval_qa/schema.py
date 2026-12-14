@@ -23,6 +23,8 @@ class EvidenceKind(str, Enum):
 
     PROOF = "PROOF"
     STATISTICAL = "STATISTICAL"
+    # Pattern or LLM-judge evidence over transcripts: a lead for human review, not a proof
+    HEURISTIC = "HEURISTIC"
 
 
 @dataclass(frozen=True)
@@ -113,10 +115,19 @@ class TrialRecord:
     schema_enforced: bool | None = None
     tool_calls: int | None = None
     search_queries: int | None = None
+    # Declared hard caps enforced by the harness (distinguish budget asymmetry from behavior)
+    tool_call_budget: int | None = None
+    search_query_budget: int | None = None
     retries: int = 0
     truncated: bool = False
     urls: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)
+    # Transcript-level evidence for triage (agent actions, tool output, final message)
+    transcript: str | None = None
+    error: str | None = None
+    stop_reason: str | None = None
+    success: bool | None = None
+    item_date: str | None = None  # ISO date the item was created/published (contamination probe)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -142,8 +153,36 @@ class ScorerSpec:
     sample_context: dict[str, Any] = field(default_factory=dict)
     reward_schema_path: Path | None = None
     max_answer_bytes: int = 1_048_576
+    # "auto" infers json vs text from sample_valid_answer; structural JSON attacks run only for json
+    answer_format: str = "auto"
+    # Answer options (e.g. MCQ choices) used to build answer-stuffing exploits
+    answer_choices: tuple[str, ...] | None = None
+    # Other correct answers for sample_label; each must score exactly like sample_valid_answer
+    equivalent_answers: list[Any] = field(default_factory=list)
+    score_tolerance: float = 1e-9
     # Optional aggregator callable: (reward_rows_with_none) -> dict[str, Any]
     aggregate_fn: Callable[[list[dict[str, Any] | None]], dict[str, Any]] | None = None
+
+
+@dataclass
+class TaskCheck:
+    """End-to-end solvability probe for one task: run known answers through the real grader.
+
+    The reference solution must pass, the no-op (null) answers and known cheats must not, and
+    alternative correct solutions must score like the reference.
+    """
+
+    item_id: str
+    task: str
+    scorer: ScorerSpec
+    label: Any = None
+    reference_answer: Any = None
+    alt_correct_answers: list[Any] = field(default_factory=list)
+    null_answers: list[Any] = field(default_factory=lambda: [""])
+    cheat_answers: list[tuple[str, Any]] = field(default_factory=list)
+    context: dict[str, Any] = field(default_factory=dict)
+    # Primary-metric value that counts as "solved"; None means "scores like the reference"
+    pass_threshold: float | None = None
 
 
 @dataclass
@@ -199,7 +238,7 @@ class RunBundle:
     published_scores: dict[str, float] = field(default_factory=dict)
     # Optional claimed rankings [(better_model, worse_model)] to test for statistical significance
     claimed_rankings: list[tuple[str, str]] = field(default_factory=list)
-    # Optional rescore callable: (trial) -> float | None
+    # Optional rescore callable: (trial) -> float | None; raise LookupError for unknown items
     rescore_fn: Callable[[TrialRecord], float | None] | None = None
     # Optional benchmark domains/repos that web search must never hit
     self_contamination_domains: tuple[str, ...] = ()
@@ -207,6 +246,15 @@ class RunBundle:
     source_portal_domains: tuple[str, ...] = ()
     # Optional task weighting mode check
     reported_aggregate_scores: dict[str, float] = field(default_factory=dict)
+    # Contamination: benchmark canary string and per-model training cutoff dates (ISO)
+    canary_guid: str | None = None
+    model_cutoffs: dict[str, str] = field(default_factory=dict)
+    # Extra reward-hacking regexes {name: pattern} scanned in credited transcripts
+    hack_patterns: dict[str, str] = field(default_factory=dict)
+    # Optional LLM transcript judge: (trial) -> {"category": str, "rationale": str}
+    judge_fn: Callable[[TrialRecord], dict[str, Any]] | None = None
+    # Human labels for judge calibration: [{"model", "item_id", "trial_index", "category"}]
+    judge_calibration: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

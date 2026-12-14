@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from eval_qa import __version__
 from eval_qa.schema import AuditReport, Severity
 
 
@@ -21,8 +22,11 @@ def to_markdown(report: AuditReport) -> str:
         f"- **Warnings:** {len(report.warnings)}",
         f"- **Disclosures / Waivers:** {len(report.disclosures)}",
         f"- **Checks run:** {', '.join(report.checks_run) or 'none'}",
-        "",
     ]
+    skipped = report.metadata.get("skipped_pillars") or {}
+    for pillar, reason in sorted(skipped.items()):
+        lines.append(f"- **Skipped `{pillar}`:** {reason}")
+    lines.append("")
     if not report.findings:
         lines.append("No issues found.")
         return "\n".join(lines) + "\n"
@@ -91,7 +95,7 @@ def to_sarif(report: AuditReport) -> str:
                 "tool": {
                     "driver": {
                         "name": "eval-qa",
-                        "version": "0.1.0",
+                        "version": __version__,
                         "rules": list(rules.values()),
                     }
                 },

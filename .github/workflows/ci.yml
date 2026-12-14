@@ -15,4 +15,5 @@ jobs:
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync eval-qa selftest --null-seeds 200
       - run: uv build

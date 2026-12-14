@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
-import urllib.request
 from typing import Any
+
+from eval_qa.llm import DEFAULT_API_KEY_ENV, DEFAULT_API_URL, chat_completion
 
 PRIORITY = {"BLOCKER": 0, "WARNING": 1, "DISCLOSURE": 2}
 
@@ -51,35 +51,17 @@ def propose_with_llm(
     report_dict: dict[str, Any],
     *,
     model: str,
-    api_url: str = "https://openrouter.ai/api/v1/chat/completions",
-    api_key_env: str = "OPENROUTER_API_KEY",
-    timeout: int = 120,
+    api_url: str = DEFAULT_API_URL,
+    api_key_env: str = DEFAULT_API_KEY_ENV,
 ) -> str:
     """Optional LLM fix-proposer: converts deterministic QA findings into concrete code/config patches.
 
     Never invoked automatically in CI; only runs when explicitly requested via `eval-qa propose --llm`.
     """
-    key = os.environ.get(api_key_env)
-    if not key:
-        raise RuntimeError(f"Environment variable {api_key_env} is required for --llm mode")
-    plan = build_plan(report_dict)
     prompt = (
         "You are an evaluation-integrity engineer reviewing a deterministic eval-qa audit report. "
         "Propose minimal, concrete code and config changes to fix every BLOCKER and WARNING without "
-        "introducing false positives or breaking frozen benchmark reproducibility.\n\n" + plan
+        "introducing false positives or breaking frozen benchmark reproducibility.\n\n"
+        + build_plan(report_dict)
     )
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.0,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        api_url,
-        data=body,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return str(data["choices"][0]["message"]["content"])
+    return chat_completion(prompt, model=model, api_url=api_url, api_key_env=api_key_env)

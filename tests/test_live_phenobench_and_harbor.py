@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from eval_qa.adapters import load_target
 from eval_qa.config import AuditConfig
 from eval_qa.runner import run_audit
 
-PHENOBENCH_REPO = Path(r"C:\Users\dtira_8wmp3o\repos\pheno-bench")
+PHENOBENCH_REPO = Path(os.environ.get("EVAL_QA_PHENOBENCH_REPO", "__unset__"))
 
 
 def _skip_if_no_phenobench():
@@ -23,7 +24,7 @@ def _skip_if_no_phenobench():
         / "matched-v2"
         / "items-visible.jsonl"
     ).is_file():
-        pytest.skip("Built PhenoBench data not present on this machine")
+        pytest.skip("Set EVAL_QA_PHENOBENCH_REPO to a pheno-bench checkout with built data")
 
 
 def test_live_hardened_phenobench_passes_with_zero_blockers():
@@ -125,14 +126,16 @@ def test_live_harbor_adapter_audits_exported_phenobench_verifiers(tmp_path):
         target=cfg.target,
         scorers=loaded["scorers"],
         sandbox=loaded["sandbox"],
+        tasks=loaded["tasks"],
         config=cfg,
     )
+    assert "task_validity" in res.checks_run
     assert res.passed, f"Harbor verifier audit failed: {[f.to_dict() for f in res.blockers]}"
 
 
 def test_live_phenobench_ci_mode_without_data_dir(tmp_path):
     if not (PHENOBENCH_REPO / "benchmarks" / "prism" / "dataset.toml").is_file():
-        pytest.skip("PhenoBench repo not present on this machine")
+        pytest.skip("Set EVAL_QA_PHENOBENCH_REPO to a pheno-bench checkout")
     cfg = AuditConfig(
         target="phenobench-ci",
         adapter="phenobench",
