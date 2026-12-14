@@ -13,6 +13,8 @@ from eval_qa.schema import Waiver
 
 @dataclass
 class Thresholds:
+    # Agent tasks whose statement is shorter than this cannot specify the work (QA-DATA-006)
+    min_statement_chars: int = 40
     """Calibrated defaults chosen to suppress random-noise false positives while catching real defects."""
 
     # Task validity: cap on end-to-end task checks per run (each may spawn a verifier)

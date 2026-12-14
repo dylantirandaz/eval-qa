@@ -131,3 +131,34 @@ def test_typo_variant_with_different_label_is_flagged():
     b = _item("b", "Which of the follwing is the capital city of Australia today?", "B")
     rules = {f.rule_id for f in audit_data_hygiene(DatasetBundle("d", [a, b]), TH)}
     assert "QA-DATA-004" in rules
+
+
+def _agent_item(item_id, prompt, patch="diff a", test_patch="diff t"):
+    return ItemRecord(item_id, "swe", "test", "agent", prompt=prompt,
+                      solution_patch=patch, test_patch=test_patch)  # fmt: skip
+
+
+def _hygiene_rules(items):
+    return {f.rule_id: f for f in audit_data_hygiene(DatasetBundle("d", items), Thresholds())}
+
+
+def test_statement_too_short_to_specify_the_work_is_flagged():
+    found = _hygiene_rules([
+        _agent_item("a", "Release v0.7.0", "p1", "t1"),
+        _agent_item("b", "Handle empty input in the parser: it raises IndexError instead.", "p2", "t2"),
+    ])  # fmt: skip
+    assert [w["item_id"] for w in found["QA-DATA-006"].witness["sample"]] == ["a"]
+
+
+def test_short_prompts_of_non_agent_items_are_not_flagged():
+    mcq = ItemRecord("m", "q", "test", "multiclass", prompt="2+2?", label="4", classes=("3", "4"))
+    assert "QA-DATA-006" not in _hygiene_rules([mcq])
+
+
+def test_same_fix_under_two_task_ids_is_flagged():
+    found = _hygiene_rules([
+        _agent_item("old__repo-1", "Fix the crash when the input is empty and the cache is cold.", "P", "T"),
+        _agent_item("new__repo-1", "Fix the crash when the input is empty and the cache is cold!", "P", "T"),
+        _agent_item("other__repo-2", "Add a --verbose flag to the CLI entry point as described.", "Q", "U"),
+    ])  # fmt: skip
+    assert found["QA-DATA-007"].witness["groups"] == [["old__repo-1", "new__repo-1"]]

@@ -40,6 +40,8 @@ Items are normalized (case, accents, punctuation, whitespace) over prompt plus a
 | `QA-DATA-002` | PROOF (WARNING) | Redundant copies within a split, which double-count and shrink the effective sample size. |
 | `QA-DATA-003` | PROOF / HEURISTIC | An item shared across splits: exact copies are BLOCKERs, near-copies WARNINGs. |
 | `QA-DATA-004` | HEURISTIC (WARNING) | Near-identical items with different labels: a wrong label, or an intentional minimal pair to confirm. |
+| `QA-DATA-006` | HEURISTIC (WARNING) | Agent tasks whose statement is shorter than `min_statement_chars` (default 40), such as `Release v0.7.0`. |
+| `QA-DATA-007` | PROOF (WARNING) | Different task ids with an identical reference solution and test change: renamed repositories or backports count one fix several times. |
 | `QA-DATA-005` | PROOF | Malformed items: gold label outside the classes or duplicate options (BLOCKER); empty prompt, empty option, missing label, option/class count mismatch (WARNING). |
 
 ### Task validity (`task_validity`)

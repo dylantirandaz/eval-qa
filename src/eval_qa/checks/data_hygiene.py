@@ -334,6 +334,57 @@ def _malformed_item_findings(dataset: DatasetBundle) -> list[Finding]:
     ]
 
 
+def _unspecified_statement_findings(dataset: DatasetBundle, th: Thresholds) -> list[Finding]:
+    """QA-DATA-006: agent tasks whose statement is too short to say what to do. Empty prompts
+    are QA-DATA-005; this covers statements such as "Release v0.7.0"."""
+    short = [
+        {"item_id": it.item_id, "statement": it.prompt.strip()}
+        for it in dataset.items
+        if it.kind == "agent" and 0 < len(it.prompt.strip()) < th.min_statement_chars
+    ]
+    if not short:
+        return []
+    return [
+        _finding(
+            "QA-DATA-006",
+            Severity.WARNING,
+            f"{len(short)} task statement(s) too short to specify the work",
+            f"Statements under {th.min_statement_chars} characters leave the agent to guess the task "
+            "and the tests that grade it.",
+            "Rewrite the statement from the issue or PR, or drop the task.",
+            evidence_kind=EvidenceKind.HEURISTIC,
+            scope=dataset.name,
+            metrics={"items": len(short), "min_chars": th.min_statement_chars},
+            witness={"sample": short[:WITNESS_LIMIT]},
+        )
+    ]
+
+
+def _repeated_fix_findings(dataset: DatasetBundle) -> list[Finding]:
+    """QA-DATA-007: different task ids with the same reference solution and tests, as happens
+    when a repository is renamed or a fix is backported. The fix is counted more than once."""
+    groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for it in dataset.items:
+        if it.solution_patch and it.test_patch:
+            groups[(it.solution_patch, it.test_patch)].append(it.item_id)
+    repeated = [ids for ids in groups.values() if len(ids) > 1]
+    if not repeated:
+        return []
+    return [
+        _finding(
+            "QA-DATA-007",
+            Severity.WARNING,
+            f"{len(repeated)} fix(es) appear under more than one task id",
+            "Tasks share an identical reference solution and test change, so one fix is counted "
+            "several times. Renamed repositories and backports are the usual cause.",
+            "Keep one task per fix, or document backports as intentional.",
+            scope=dataset.name,
+            metrics={"groups": len(repeated), "redundant_items": sum(len(g) - 1 for g in repeated)},
+            witness={"groups": repeated[:WITNESS_LIMIT]},
+        )
+    ]
+
+
 def audit_data_hygiene(dataset: DatasetBundle | None, thresholds: Thresholds) -> list[Finding]:
     if dataset is None or not dataset.items:
         return []
@@ -341,4 +392,6 @@ def audit_data_hygiene(dataset: DatasetBundle | None, thresholds: Thresholds) ->
         *_exact_duplicate_findings(dataset),
         *_near_duplicate_findings(dataset, thresholds),
         *_malformed_item_findings(dataset),
+        *_unspecified_statement_findings(dataset, thresholds),
+        *_repeated_fix_findings(dataset),
     ]
