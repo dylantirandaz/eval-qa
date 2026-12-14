@@ -522,7 +522,7 @@ def audit_shortcuts_and_selection(
     dataset: DatasetBundle | None, thresholds: Thresholds
 ) -> list[Finding]:
     """Run Pillar 2 across every task in the DatasetBundle."""
-    if dataset is None or not dataset.items:
+    if dataset is None or (not dataset.items and not dataset.declared_baselines):
         return []
     findings: list[Finding] = []
     by_task: dict[str, list[ItemRecord]] = defaultdict(list)

@@ -128,3 +128,27 @@ def test_live_harbor_adapter_audits_exported_phenobench_verifiers(tmp_path):
         config=cfg,
     )
     assert res.passed, f"Harbor verifier audit failed: {[f.to_dict() for f in res.blockers]}"
+
+
+def test_live_phenobench_ci_mode_without_data_dir(tmp_path):
+    if not (PHENOBENCH_REPO / "benchmarks" / "prism" / "dataset.toml").is_file():
+        pytest.skip("PhenoBench repo not present on this machine")
+    cfg = AuditConfig(
+        target="phenobench-ci",
+        adapter="phenobench",
+        adapter_options={
+            "repo": str(PHENOBENCH_REPO),
+            "data_root": str(tmp_path / "empty-data"),
+            "targets": ["prism/matched-v2", "prism/potency-v2", "mouse/v1", "yeast/v1"],
+        },
+    )
+    loaded = load_target(cfg)
+    assert len(loaded["scorers"]) == 7  # all 7 tasks across prism, mouse, yeast!
+    res = run_audit(
+        target=cfg.target,
+        dataset=loaded["dataset"],
+        scorers=loaded["scorers"],
+        sandbox=loaded["sandbox"],
+        config=cfg,
+    )
+    assert res.passed, f"CI-mode audit failed: {[f.to_dict() for f in res.blockers]}"
