@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from eval_qa import propose, report
+from eval_qa import propose, report, selftest
 from eval_qa.adapters import load_target
 from eval_qa.config import AuditConfig, load_config
 from eval_qa.llm import DEFAULT_API_KEY_ENV, DEFAULT_API_URL, make_http_judge
@@ -126,7 +126,20 @@ def main(argv: list[str] | None = None) -> int:
     p_prop.add_argument("--api-url", default="https://openrouter.ai/api/v1/chat/completions")
     p_prop.add_argument("--api-key-env", default="OPENROUTER_API_KEY")
 
+    p_self = sub.add_parser(
+        "selftest", help="Measure eval-qa recall on its seeded-defect corpus and null FP rate"
+    )
+    p_self.add_argument("--null-seeds", type=int, default=100)
+    p_self.add_argument("--json-out", type=Path)
+
     args = parser.parse_args(argv)
+
+    if args.command == "selftest":
+        result = selftest.run_selftest(null_seeds=args.null_seeds)
+        print(selftest.format_selftest(result))
+        if args.json_out:
+            args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return 0 if selftest.selftest_passed(result) else 1
 
     if args.command == "init":
         if args.out.exists() and not args.force:

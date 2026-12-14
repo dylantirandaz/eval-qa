@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import tempfile
 from pathlib import Path
@@ -234,7 +235,19 @@ def _generate_adversarial_mutations(spec: ScorerSpec) -> list[tuple[str, Any]]:
     """Answers that violate the output contract and must never earn credit."""
     if resolve_answer_format(spec) == "json":
         return _json_mutations(spec, _parsed_valid(spec))
-    return [("empty_string", ""), ("whitespace_only", "  \n\t  ")]
+    mutations: list[tuple[str, Any]] = [("empty_string", ""), ("whitespace_only", "  \n\t  ")]
+    if _is_number_text(spec.sample_valid_answer):
+        mutations.extend(
+            [("nan_text", "NaN"), ("infinity_text", "Infinity"), ("overflow_text", "1e999")]
+        )
+    return mutations
+
+
+def _is_number_text(value: Any) -> bool:
+    try:
+        return isinstance(value, str) and math.isfinite(float(value))
+    except ValueError:
+        return False
 
 
 def _gets_credit(spec: ScorerSpec, reward: dict[str, Any], worst_score: float | None) -> bool:
@@ -479,7 +492,12 @@ def _crash_floor_findings(
 
 
 def _mutation_findings(spec: ScorerSpec, worst_score: float | None) -> list[Finding]:
-    """QA-FUZZ-002: malformed answers must neither crash the grader nor earn credit."""
+    """QA-FUZZ-002: malformed answers must neither crash the grader nor earn credit.
+
+    For JSON answers, being marked valid is already a contract violation. For free text any
+    non-empty string is a valid attempt, so only score credit above the worst answer counts.
+    """
+    text_format = resolve_answer_format(spec) == "text"
     accepted: list[dict[str, Any]] = []
     crashed: list[dict[str, Any]] = []
     for name, payload in _generate_adversarial_mutations(spec):
@@ -488,7 +506,17 @@ def _mutation_findings(spec: ScorerSpec, worst_score: float | None) -> list[Find
         except GradeError as exc:
             crashed.append({"mutation": name, "error": str(exc)[:200]})
             continue
-        if _gets_credit(spec, reward, worst_score):
+        if text_format:
+            score = extract_primary(reward, spec.primary_metric)
+            earned = (
+                extract_valid(reward) is not False
+                and score is not None
+                and worst_score is not None
+                and is_better(spec, score, worst_score)
+            )
+        else:
+            earned = _gets_credit(spec, reward, worst_score)
+        if earned:
             accepted.append({"mutation": name, "reward": reward})
     findings = []
     if crashed:
