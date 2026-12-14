@@ -36,6 +36,27 @@ def test_required_pillar_skipped_is_a_blocker_but_optional_skip_is_not():
     assert [f.scope for f in required.blockers] == ["scorer_fuzz"]
 
 
+def test_shortcuts_pillar_runs_in_data_free_mode_when_declared_baselines_present():
+    ds = DatasetBundle(
+        name="ci-only",
+        items=[],
+        declared_baselines={
+            "drug_to_lines": {
+                "tissue_sensitivity": {"value": 0.609, "chance": 0.5, "is_confound": True}
+            }
+        },
+    )
+    res = run_audit(
+        "ci-only",
+        dataset=ds,
+        config=AuditConfig(
+            target="ci-only", pillars=("shortcuts",), required_pillars=("shortcuts",)
+        ),
+    )
+    assert "shortcuts" in res.checks_run
+    assert {f.rule_id for f in res.blockers} == {"QA-SHORTCUT-004"}
+
+
 def test_config_rejects_unknown_or_unselected_pillars(tmp_path):
     bad = tmp_path / "bad.toml"
     bad.write_text('pillars = ["shortcutz"]\n', encoding="utf-8")

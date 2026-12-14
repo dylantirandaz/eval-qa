@@ -73,7 +73,9 @@ def _plan_pillars(
             lambda: audit_task_validity(tasks, th),
         ),
         "shortcuts": (
-            None if dataset is not None and dataset.items else "no dataset items supplied",
+            None
+            if dataset is not None and (dataset.items or dataset.declared_baselines)
+            else "no dataset items or declared baselines supplied",
             lambda: audit_shortcuts_and_selection(dataset, th),
         ),
         "splits_leakage": (

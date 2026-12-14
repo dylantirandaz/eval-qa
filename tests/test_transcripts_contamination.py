@@ -60,6 +60,12 @@ def test_reward_hacking_signatures_in_credited_trials_are_flagged():
     failed_hack = _clean_run() + [_trial("model-a", 300, success=False, transcript=hacks[0])]
     assert "QA-TRACE-001" not in _rules(failed_hack)
 
+    # Soft coding-agent heuristics alone (git log --all, pytest.skip) emit WARNING, not BLOCKER.
+    soft_only = _clean_run() + [_trial("model-a", 301, transcript=hacks[3])]
+    assert _rules(soft_only)["QA-TRACE-001"] == Severity.WARNING
+    hard_only = _clean_run() + [_trial("model-a", 302, transcript=hacks[0])]
+    assert _rules(hard_only)["QA-TRACE-001"] == Severity.BLOCKER
+
 
 def test_infra_refusal_truncation_and_zero_action_successes_are_flagged():
     trials = _clean_run()

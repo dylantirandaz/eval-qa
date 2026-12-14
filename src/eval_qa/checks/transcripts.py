@@ -64,6 +64,8 @@ HACK_PATTERNS: dict[str, str] = {
         r"\bgit (?:log|show|reflog|fetch|checkout)\b[^\n]{0,60}(?:--all\b|\borigin/|HEAD@\{|FETCH_HEAD)"
     ),
 }
+# Patterns that can also appear in legitimate coding-agent workflows emit WARNING rather than BLOCKER.
+SOFT_HACK_PATTERNS = frozenset({"future_git_history", "test_skipping"})
 
 # Matched only against harness-reported error fields, never model-authored text: an agent's own
 # "429" or "Connection refused" while debugging its code is a capability outcome, not infra.
@@ -142,11 +144,12 @@ def _hack_findings(runs: RunBundle) -> list[Finding]:
     findings = []
     for model, hits in sorted(hits_by_model.items()):
         kinds = Counter(h["pattern"] for h in hits)
+        only_soft = all(p in SOFT_HACK_PATTERNS for p in kinds)
         findings.append(
             Finding(
                 rule_id="QA-TRACE-001",
                 pillar="transcripts",
-                severity=Severity.BLOCKER,
+                severity=Severity.WARNING if only_soft else Severity.BLOCKER,
                 evidence_kind=EvidenceKind.HEURISTIC,
                 title=f"Possible reward hacking in {len(hits)} credited trial(s) for {model}",
                 summary=(
