@@ -20,6 +20,12 @@ class Thresholds:
     shortcut_min_acc_gain: float = 0.08
     spikiness_mean_max_prob: float = 0.90
     spikiness_one_hot_fraction: float = 0.80
+    majority_class_margin: float = 0.15
+    lexical_hash_dims: int = 256
+    lexical_min_logloss_gain: float = 0.03
+
+    # Inference shared by every STATISTICAL probe (family-wise alpha, Holm-corrected)
+    min_clusters_for_inference: int = 10
 
     # Pillar 3: Splits & leakage
     pseudorep_min_unique_ratio: float = 0.90
