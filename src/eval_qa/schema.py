@@ -85,6 +85,18 @@ class ItemRecord:
     ceiling_score: float | None = None
 
 
+@dataclass(frozen=True)
+class Comparison:
+    """One pairwise judgment: a judge saw `first` then `second` on one item and picked a winner."""
+
+    item_id: str
+    first: str
+    second: str
+    winner: str  # a model name, or "tie"
+    judge: str | None = None
+    cluster: str | None = None
+
+
 @dataclass
 class TrialRecord:
     """One model attempt on one item, capturing both raw outputs and execution metadata."""
@@ -257,6 +269,8 @@ class RunBundle:
     judge_fn: Callable[[TrialRecord], dict[str, Any]] | None = None
     # Human labels for judge calibration: [{"model", "item_id", "trial_index", "category"}]
     judge_calibration: list[dict[str, Any]] = field(default_factory=list)
+    # Pairwise / preference judgments (arena-style evals)
+    comparisons: list[Comparison] = field(default_factory=list)
 
 
 @dataclass

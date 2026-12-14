@@ -5,6 +5,7 @@ Expected `[options]` keys (all optional):
                        cluster, label, classes, dataset, reference_score, ceiling_score, and for
                        task validity: reference_answer, alt_answers, cheat_answers, null_answers)
   trials_jsonl         JSONL of TrialRecord dicts
+  comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}
   published_scores     path to JSON {model: score}
   claimed_rankings     list of [better_model, worse_model]
   allowed_signal_fields / forbidden_visible_keys
@@ -34,6 +35,7 @@ from typing import Any, Callable
 from eval_qa.config import AuditConfig
 from eval_qa.grading import GradeError, extract_primary, grade
 from eval_qa.schema import (
+    Comparison,
     DatasetBundle,
     ItemRecord,
     RunBundle,
@@ -227,8 +229,24 @@ def _rescore_fn(
     return rescore
 
 
+def _load_comparisons(opts: dict[str, Any], base: Path) -> list[Comparison]:
+    if not opts.get("comparisons_jsonl"):
+        return []
+    return [
+        Comparison(
+            item_id=str(r["item_id"]),
+            first=str(r["first"]),
+            second=str(r["second"]),
+            winner=str(r["winner"]),
+            judge=str(r["judge"]) if r.get("judge") is not None else None,
+            cluster=str(r["cluster"]) if r.get("cluster") is not None else None,
+        )
+        for r in _read_jsonl(_resolve(base, opts["comparisons_jsonl"]))
+    ]
+
+
 def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
-    p = _resolve(base, opts["trials_jsonl"])
+    rows = _read_jsonl(_resolve(base, opts["trials_jsonl"])) if opts.get("trials_jsonl") else []
     trials = [
         TrialRecord(
             **{
@@ -236,7 +254,7 @@ def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
                 "item_id": str(r["item_id"]),
             }
         )
-        for r in _read_jsonl(p)
+        for r in rows
     ]
     pub = {}
     if opts.get("published_scores"):
@@ -252,6 +270,7 @@ def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
         canary_guid=opts.get("canary_guid"),
         model_cutoffs={str(k): str(v) for k, v in opts.get("model_cutoffs", {}).items()},
         hack_patterns={str(k): str(v) for k, v in opts.get("hack_patterns", {}).items()},
+        comparisons=_load_comparisons(opts, base),
     )
 
 
@@ -288,7 +307,7 @@ def load(config: AuditConfig) -> dict[str, Any]:
     if scorer is not None:
         out["scorers"] = [scorer]
         out["tasks"] = _build_tasks(rows, items, scorer, scorer_opts.get("pass_threshold"))
-    if opts.get("trials_jsonl"):
+    if opts.get("trials_jsonl") or opts.get("comparisons_jsonl"):
         runs = _build_runs(opts, base, config.target)
         if scorer is not None and items:
             runs.rescore_fn = _rescore_fn(scorer, items)

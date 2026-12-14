@@ -18,6 +18,7 @@ from eval_qa.checks import (
     audit_transcripts,
 )
 from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
 from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.schema import (
@@ -63,6 +64,11 @@ def _plan_pillars(
 ) -> dict[str, tuple[str | None, Callable[[], list[Finding]]]]:
     """Map each pillar to (skip_reason or None, thunk). A pillar runs only when its inputs exist."""
     has_runs = runs is not None and bool(runs.trials)
+    no_comparisons = (
+        None
+        if has_pairwise_signal(runs)
+        else "no pairwise comparisons supplied (comparisons_jsonl)"
+    )
     no_runs = None if has_runs else "no run trials supplied (trials_jsonl / RunBundle)"
     return {
         "data_hygiene": (
@@ -110,6 +116,7 @@ def _plan_pillars(
             ),
             lambda: audit_contamination(runs, th),
         ),
+        "pairwise": (no_comparisons, lambda: audit_pairwise(runs, th)),
     }
 
 

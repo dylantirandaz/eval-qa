@@ -58,6 +58,15 @@ class Thresholds:
     max_judge_trials: int = 200
     contamination_gap_margin: float = 0.05
 
+    # Pairwise / preference evals
+    pairwise_position_margin: float = 0.05
+    pairwise_counterbalanced_share: float = 0.9
+    pairwise_order_confound_share: float = 0.9
+    pairwise_swap_inconsistency_warning: float = 0.25
+    pairwise_min_swapped_pairs: int = 20
+    pairwise_bootstrap_resamples: int = 500
+    self_preference_margin: float = 0.10
+
     # Pillar 6: Stats & provenance
     significance_alpha: float = 0.05
     headroom_weight_ratio_blocker: float = 2.5
@@ -77,6 +86,7 @@ PILLARS: tuple[str, ...] = (
     "stats_provenance",
     "transcripts",
     "contamination",
+    "pairwise",
 )
 
 
