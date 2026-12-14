@@ -32,6 +32,7 @@ HASH_MASK = (1 << 64) - 1
 MINHASH_SEED = 0
 # 64 permutations estimate Jaccard with sd <= 0.0625; 0.15 slack keeps true matches (~2.4 sd).
 SIGNATURE_SLACK = 0.15
+PAIR_CHUNK = 50_000  # ~25 MB of signatures per side per chunk
 
 _PUNCT = re.compile(r"[^\w\s]")
 _SPACE = re.compile(r"\s+")
@@ -187,9 +188,12 @@ def _candidate_pairs(signatures: np.ndarray) -> np.ndarray:
 
 def _likely_pairs(signatures: np.ndarray, threshold: float) -> list[tuple[int, int]]:
     pairs = _candidate_pairs(signatures)
-    estimated = (signatures[pairs[:, 0]] == signatures[pairs[:, 1]]).mean(axis=1)
-    keep = pairs[estimated >= threshold - SIGNATURE_SLACK]
-    return [(int(a), int(b)) for a, b in keep]
+    kept: list[tuple[int, int]] = []
+    for start in range(0, len(pairs), PAIR_CHUNK):  # bounded memory at any candidate count
+        chunk = pairs[start : start + PAIR_CHUNK]
+        estimated = (signatures[chunk[:, 0]] == signatures[chunk[:, 1]]).mean(axis=1)
+        kept.extend((int(a), int(b)) for a, b in chunk[estimated >= threshold - SIGNATURE_SLACK])
+    return kept
 
 
 def _jaccard(a: set[int], b: set[int]) -> float:
