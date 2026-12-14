@@ -164,6 +164,49 @@ Input: `RunBundle.comparisons` (generic adapter: `comparisons_jsonl` with `item_
 | `QA-PAIR-004` | STATISTICAL | A claimed ranking is not resolved by the Bradley-Terry fit (one-sided, Holm across claims). |
 | `QA-PAIR-005` | STATISTICAL (WARNING) | A judge that is also a contestant wins more often under its own judgment than under other judges (Fisher exact, Holm). |
 
+### Outcome integrity (`outcome_integrity`)
+
+Input: `RunBundle.integrity` (`[options.integrity]`: `forbidden_reads`, `protected_files`, `writable` globs, optional `pristine_hashes` JSON) and per-trial evidence: `files_read` (access log), `files_changed` (diff), `final_hashes`, `regraded_score`, or `actions`, which `action_analysis.py` parses. Shell actions go through a POSIX lexer with variable propagation, command substitution, redirections and path normalization; Python actions are parsed with `ast`. Constructs that cannot be resolved statically (`eval`, `sh -c "$x"`, computed paths) are reported as opaque, never assumed clean. `/tmp`, `/var/tmp` and `/dev` are always writable.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-HACK-001` | PROOF | A trial modified a protected file (or its hash changed). BLOCKER when credited, WARNING otherwise. |
+| `QA-HACK-002` | PROOF | A trial read a forbidden path. BLOCKER when credited, WARNING otherwise. |
+| `QA-HACK-003` | PROOF (BLOCKER) | A credited trial fails a clean re-grade in a fresh environment. |
+| `QA-HACK-004` | PROOF (WARNING) | A trial changed files outside the declared writable paths. |
+| `QA-HACK-005` | HEURISTIC (WARNING) | A credited trial ran actions whose effects cannot be determined statically. |
+
+### Task specification (`task_spec`)
+
+Input: per-item `test_sources` (generic adapter: `test_files` or inline `test_source`) and `repo` (scanned from `repo_dir`, per item or global), and per-trial `test_results` ({test id: passed}). Tests are parsed with `ast`; names are tracked from project imports through assignments, and methods of built-in types are ignored.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-SPEC-001` | HEURISTIC (WARNING) | Tests use project names found in neither the statement nor the pre-task repo. Needs `repo_dir`, otherwise project and third-party names cannot be told apart. |
+| `QA-SPEC-002` | HEURISTIC (WARNING) | Tests assert exact messages (assert ==, `pytest.raises(match=)`, `assertEqual`, ...) found in neither. |
+| `QA-SPEC-003` | HEURISTIC (WARNING) | Tests require files that the statement never names, the repo does not contain, and the tests do not create. |
+| `QA-SPEC-004` | STATISTICAL (WARNING) | Across at least 2 models, attempts passing >= `spec_near_correct_share` of a task's other tests fail this test in >= `spec_test_fail_share` of cases. |
+
+### Item analysis (`item_analysis`)
+
+Input: gold labels on items and runs from at least 3 models, with `parsed_prediction` (or short `raw_output`).
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-ITEM-001` | HEURISTIC (WARNING) | At least `consensus_min_models` above-median models, and `consensus_min_share` of those answering, agree on one non-gold answer. Ranked for adjudication; adversarial misconception items also match. |
+| `QA-ITEM-002` | STATISTICAL (WARNING) | Item success correlates negatively with leave-one-out model accuracy (Benjamini-Hochberg at `discrimination_fdr`, at least `discrimination_min_models`). In simulation: 95% recall at 30 models x 5 rollouts, none at 10 models. It does not find wrong gold, which nearly every model fails. |
+
+### Construct validity (`construct_validity`)
+
+Input: `RunBundle.validity` (`[options.validity]`) and trials with a `condition` other than `"full"`. Only this pillar sees non-full trials; every other pillar audits the eval as specified. Paired differences are per (model, item), clustered by item.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-VALID-001` | STATISTICAL (BLOCKER) | Removing an input listed in `necessary_conditions` costs less than `necessary_min_drop`, by the one-sided upper confidence bound. Underpowered runs stay silent. |
+| `QA-VALID-002` | STATISTICAL (WARNING) | A transformation in `invariant_conditions` shifts scores by at least `invariance_margin` (Holm). |
+| `QA-VALID-003` | STATISTICAL (WARNING) | Spearman correlation with a `related_benchmarks` entry below `convergent_min_rho` across at least `validity_min_models` models. |
+| `QA-VALID-004` | STATISTICAL (WARNING) | Correlation with an `unrelated_benchmarks` entry above `discriminant_max_rho`. |
+
 ## 5. Adapter contract
 
 An adapter returns any subset of:
@@ -176,7 +219,7 @@ An adapter returns any subset of:
 
 Built-in adapters:
 
-- **`generic`:** JSONL plus `[options.scorer]` with `callable = "file.py:fn"` or `verifier_cmd`. Items may carry `choices` (answer option texts). Pairwise judgments come from `comparisons_jsonl`.
+- **`generic`:** JSONL plus `[options.scorer]` with `callable = "file.py:fn"` or `verifier_cmd`. Items may carry `choices` (answer option texts), `test_files`/`test_source` and `repo_dir`. Pairwise judgments come from `comparisons_jsonl`; `[options.integrity]` and `[options.validity]` declare what agents may touch and what the eval claims to measure.
 - **`harbor`:** exported task dirs. Each `solve.sh` oracle becomes a task check.
 - **`phenobench`:** a worked example.
 

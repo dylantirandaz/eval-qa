@@ -10,10 +10,10 @@ Set `eval_type` and the report adds a coverage table: every error class that mat
 
 | `eval_type` | Required by default | Error classes covered |
 |---|---|---|
-| `mcq` | data_hygiene, shortcuts, scorer_fuzz | duplicates / wrong labels, train-test overlap, answer-key shortcuts, lenient extraction, broken references, contamination, overclaimed rankings |
+| `mcq` | data_hygiene, shortcuts, scorer_fuzz | duplicates / conflicting labels, wrong gold found by model consensus, train-test overlap, answer-key shortcuts, lenient extraction, broken references, contamination, overclaimed rankings |
 | `short_answer` | data_hygiene, scorer_fuzz, task_validity | the above plus correct answers rejected by the grader |
-| `code` | data_hygiene, scorer_fuzz, task_validity | weak tests that pass stub solutions, flaky or crashing graders, broken references |
-| `agentic` | task_validity, splits_leakage, transcripts | sandbox answer leaks, reward hacking, infra failures scored as model failures, unequal budgets |
+| `code` | data_hygiene, scorer_fuzz, task_validity, task_spec | weak tests that pass stub solutions, flaky or crashing graders, broken references, tests that demand names, messages or files the task never states |
+| `agentic` | task_validity, splits_leakage, outcome_integrity | sandbox answer leaks, reward hacking proven from file effects, underspecified tasks, infra failures scored as model failures, unequal budgets |
 | `llm_judge` | data_hygiene, scorer_fuzz | judges that obey injected instructions, reward padding, are nondeterministic, or reject paraphrases |
 | `pairwise` | data_hygiene, pairwise | judge position bias, order confounding, swap flips, self-preference, unsupported leaderboards |
 | `forecasting` | data_hygiene, scorer_fuzz, contamination | exploitable scoring rules, base-rate shortcuts, post-cutoff leakage |
@@ -36,6 +36,10 @@ eval-qa init --type llm_judge      # typed starter config
 | `stats_provenance` | Ranking claims without a significant paired advantage after Holm correction (including too few independent clusters); weighting-dependent winners; n=1 rollouts. Discloses the eval's resolution: the smallest paired difference it detects with 80% power. | STATISTICAL |
 | `transcripts` | Reward-hacking actions in credited trials (grader access, test tampering, forced exit codes, always-equal objects, future git history); infra errors, refusals and truncation scored as failures; zero-action successes; items no model ever solves. An optional LLM judge only counts at full severity once it is calibrated against human labels. | HEURISTIC |
 | `contamination` | Models that reproduce the benchmark canary; significant pre- vs post-training-cutoff score gaps. | PROOF / STATISTICAL |
+| `outcome_integrity` | Reward hacking by effect rather than wording: credited trials that read forbidden paths (graders, solutions) or modified protected files (tests, graders), from access logs, diffs, file hashes, or a static parse of the agent's shell and Python actions (variables, `$()`, path normalization, heredocs; obfuscated commands are reported as opaque); success lost on a clean re-grade. Declared in `[options.integrity]`. | PROOF / HEURISTIC |
+| `task_spec` | Underspecified tasks: the tests (parsed with `ast`) use project names that neither the statement nor the pre-task repo defines, assert exact messages the statement never gives, or require files it never names; tests that near-correct attempts fail across models. | HEURISTIC / STATISTICAL |
+| `item_analysis` | Likely wrong gold: items where strong models agree on the same non-gold answer. Items where weaker models beat stronger ones (Benjamini-Hochberg across items; needs about 20+ models with repeated rollouts). | HEURISTIC / STATISTICAL |
+| `construct_validity` | Claims the eval declares in `[options.validity]`, tested against runs under ablated or transformed conditions: an input claimed necessary that provably is not (equivalence-style, so small runs stay silent), scores that move under a transformation that should not matter, no correlation with same-skill benchmarks, or high correlation with an unrelated property. | STATISTICAL |
 | `pairwise` | For preference/arena evals: judge position bias (Bradley-Terry with an order-advantage term, so it is not confused with putting the stronger model first), order confounded with model identity, verdict flips on order swap, judges preferring their own outputs, and claimed rankings the comparisons cannot resolve. | STATISTICAL / PROOF |
 
 **Evidence kinds:**
@@ -50,13 +54,13 @@ eval-qa init --type llm_judge      # typed starter config
 eval-qa selftest --null-seeds 200
 ```
 
-This runs a seeded-defect corpus (39 defects across 16 error classes, plus 7 clean controls, including transcripts with benign text that once triggered false positives) and two null-data simulations (dataset shortcuts and pairwise judging). It fails if any of these regress:
+This runs a seeded-defect corpus (45 defects across 19 error classes, plus 11 clean controls, including transcripts with benign text that once triggered false positives) and two null-data simulations (dataset shortcuts and pairwise judging). It fails if any of these regress:
 
 - recall per class
 - false positives on clean controls
 - the statistical family-wise false-positive rate (pairwise: fails only if significantly above alpha)
 
-CI runs it on every push. The current results are 100% recall on the corpus, 0 of 7 clean controls flagged, a shortcut null false-positive rate of 0% over 200 seeds, and a pairwise null rate of 2% over 100 simulated arenas, against a 5% target. Separately, the pairwise position test was measured at 5.0% over 400 null simulations, and near-duplicate detection found 899 of 900 planted one-word edits.
+CI runs it on every push. The current results are 100% recall on the corpus, 0 of 11 clean controls flagged, a shortcut null false-positive rate of 0% over 200 seeds, and a pairwise null rate of 2% over 100 simulated arenas, against a 5% target. Separately, the pairwise position test was measured at 5.0% over 400 null simulations, and near-duplicate detection found 899 of 900 planted one-word edits. In simulation, QA-ITEM-001 recalled 97% of planted wrong labels with 2 false flags in 9,000 clean items; QA-VALID-001 caught 100 of 100 evals answerable without the passage at a 5% false-alarm rate on valid evals.
 
 The corpus measures whether each detector works. It is not an estimate of recall on unknown real-world bugs. When you find a benchmark bug that `eval-qa` missed, add it to `selftest.py` as a new case.
 
@@ -79,11 +83,23 @@ eval_type = "short_answer"           # or set required_pillars explicitly
 items_jsonl = "data/items.jsonl"     # + choices, reference_answer, alt_answers, cheat_answers
 trials_jsonl = "runs/trials.jsonl"   # + transcript, error, stop_reason, success per trial
 # comparisons_jsonl = "runs/arena.jsonl"  # pairwise: {item_id, first, second, winner, judge}
+# repo_dir = "repo_before"           # task_spec: pre-task codebase; items carry test_files
+# trials may also carry actions, files_read, files_changed, test_results, condition
 canary_guid = "..."
 
 [options.scorer]
 callable = "grading/score.py:grade"  # fn(answer_text, label, ctx) -> reward dict
 primary_metric = "accuracy"
+
+# [options.integrity]                # agentic: what agents may touch
+# forbidden_reads = ["/tests/**", "/solution/**"]
+# protected_files = ["/tests/**"]
+# writable = ["/app/**"]
+
+# [options.validity]                 # what the eval claims to measure
+# necessary_conditions = ["no_context"]          # trial `condition` values
+# invariant_conditions = ["shuffled_choices"]
+# related_benchmarks = "validity/related.json"   # {name: {model: score}}
 ```
 
 The gate never passes vacuously:
