@@ -85,6 +85,17 @@ class ItemRecord:
     ceiling_score: float | None = None
 
 
+@dataclass
+class IntegritySpec:
+    """What an agent may touch. Globs: `**` spans directories, `*` stays within one; a pattern
+    without a leading `/` matches at any depth (tests/** matches /repo/tests/x.py)."""
+
+    forbidden_reads: tuple[str, ...] = ()
+    protected_files: tuple[str, ...] = ()
+    writable: tuple[str, ...] = ()  # optional allowlist for changes
+    pristine_hashes: dict[str, str] = field(default_factory=dict)  # path -> sha256 before
+
+
 @dataclass(frozen=True)
 class Comparison:
     """One pairwise judgment: a judge saw `first` then `second` on one item and picked a winner."""
@@ -142,6 +153,13 @@ class TrialRecord:
     stop_reason: str | None = None
     success: bool | None = None
     item_date: str | None = None  # ISO date the item was created/published (contamination probe)
+    # Outcome-integrity evidence recorded by the harness (all optional):
+    # structured tool calls, e.g. {"tool": "bash", "command": "..."} or {"tool": "edit", "path": ...}
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    files_read: list[str] | None = None  # from a file-access log
+    files_changed: list[str] | None = None  # from a diff of the final state
+    final_hashes: dict[str, str] = field(default_factory=dict)  # protected path -> sha256 after
+    regraded_score: float | None = None  # final state re-graded with pristine tests, clean env
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -271,6 +289,8 @@ class RunBundle:
     judge_calibration: list[dict[str, Any]] = field(default_factory=list)
     # Pairwise / preference judgments (arena-style evals)
     comparisons: list[Comparison] = field(default_factory=list)
+    # What agents may read and modify; enables the outcome_integrity pillar
+    integrity: IntegritySpec | None = None
 
 
 @dataclass

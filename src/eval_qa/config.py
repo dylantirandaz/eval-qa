@@ -90,6 +90,7 @@ PILLARS: tuple[str, ...] = (
     "fairness_gaming",
     "stats_provenance",
     "transcripts",
+    "outcome_integrity",
     "contamination",
     "pairwise",
 )

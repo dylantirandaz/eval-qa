@@ -18,6 +18,7 @@ from eval_qa.checks import (
     audit_transcripts,
 )
 from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.outcome_integrity import audit_outcome_integrity, has_integrity_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
 from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
@@ -118,6 +119,16 @@ def _plan_pillars(
             lambda: audit_contamination(runs, th),
         ),
         "pairwise": (no_comparisons, lambda: audit_pairwise(runs, th)),
+        "outcome_integrity": (
+            no_runs
+            or (
+                None
+                if has_integrity_signal(runs)
+                else "no [options.integrity] spec or trial evidence (actions, files_read, "
+                "files_changed, regraded_score)"
+            ),
+            lambda: audit_outcome_integrity(runs, th),
+        ),
     }
 
 

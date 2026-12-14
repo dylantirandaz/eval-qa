@@ -6,6 +6,9 @@ Expected `[options]` keys (all optional):
                        task validity: reference_answer, alt_answers, cheat_answers, null_answers)
   trials_jsonl         JSONL of TrialRecord dicts
   comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}
+  [options.integrity]  forbidden_reads / protected_files / writable globs, pristine_hashes JSON
+                       (trials may carry actions, files_read, files_changed, final_hashes,
+                       regraded_score)
   published_scores     path to JSON {model: score}
   claimed_rankings     list of [better_model, worse_model]
   allowed_signal_fields / forbidden_visible_keys
@@ -32,11 +35,13 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from eval_qa.checks.outcome_integrity import integrity_from_options
 from eval_qa.config import AuditConfig
 from eval_qa.grading import GradeError, extract_primary, grade
 from eval_qa.schema import (
     Comparison,
     DatasetBundle,
+    IntegritySpec,
     ItemRecord,
     RunBundle,
     SandboxSpec,
@@ -245,6 +250,17 @@ def _load_comparisons(opts: dict[str, Any], base: Path) -> list[Comparison]:
     ]
 
 
+def _load_integrity(opts: dict[str, Any], base: Path) -> IntegritySpec | None:
+    spec = opts.get("integrity")
+    if not spec:
+        return None
+    hashes_path = spec.get("pristine_hashes")
+    pristine = (
+        json.loads(_resolve(base, hashes_path).read_text(encoding="utf-8")) if hashes_path else {}
+    )
+    return integrity_from_options(spec, {str(k): str(v) for k, v in pristine.items()})
+
+
 def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
     rows = _read_jsonl(_resolve(base, opts["trials_jsonl"])) if opts.get("trials_jsonl") else []
     trials = [
@@ -271,6 +287,7 @@ def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
         model_cutoffs={str(k): str(v) for k, v in opts.get("model_cutoffs", {}).items()},
         hack_patterns={str(k): str(v) for k, v in opts.get("hack_patterns", {}).items()},
         comparisons=_load_comparisons(opts, base),
+        integrity=_load_integrity(opts, base),
     )
 
 

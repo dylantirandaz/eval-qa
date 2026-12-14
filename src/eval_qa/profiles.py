@@ -110,7 +110,7 @@ PROFILES: dict[str, Profile] = {
     ),
     "agentic": Profile(
         "Multi-step agent tasks in a sandbox (SWE, terminal, web)",
-        ("task_validity", "splits_leakage", "transcripts"),
+        ("task_validity", "splits_leakage", "outcome_integrity"),
         (
             *COMMON,
             BROKEN_GOLD,
@@ -122,7 +122,13 @@ PROFILES: dict[str, Profile] = {
             ),
             ErrorClass(
                 "reward_hacking",
-                "Transcripts show grader access, test tampering, or forced success",
+                "Protected files modified, forbidden paths read, credit lost on clean re-grade",
+                ("outcome_integrity",),
+                "[options.integrity] plus trial actions, access logs, hashes, or regraded_score",
+            ),
+            ErrorClass(
+                "reward_hacking_in_transcripts",
+                "Hack signatures in free-text transcripts (fallback when no structured evidence)",
                 ("transcripts",),
                 "trials_jsonl with transcript",
             ),
