@@ -72,7 +72,14 @@ BROKEN_GOLD = ErrorClass(
     ("task_validity",),
     "reference_answer per item (cheat_answers / null_answers optional)",
 )
-COMMON = (DUPLICATES, SPLIT_OVERLAP, CONTAMINATION, OVERCLAIM)
+CONSTRUCT = ErrorClass(
+    "construct_validity",
+    "Claimed-necessary inputs not needed, scores sensitive to irrelevant presentation, no "
+    "convergence with same-skill benchmarks, or tracking an unrelated property",
+    ("construct_validity",),
+    "[options.validity] plus trials under ablated/transformed conditions or related benchmarks",
+)
+COMMON = (DUPLICATES, SPLIT_OVERLAP, CONTAMINATION, OVERCLAIM, CONSTRUCT)
 
 PROFILES: dict[str, Profile] = {
     "mcq": Profile(

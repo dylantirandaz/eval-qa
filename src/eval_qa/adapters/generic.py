@@ -8,6 +8,8 @@ Expected `[options]` keys (all optional):
   repo_dir             pre-task codebase to scan for names/strings/paths (per item or global)
   trials_jsonl         JSONL of TrialRecord dicts
   comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}
+  [options.validity]   necessary_conditions / invariant_conditions (trial `condition` values),
+                       related_benchmarks / unrelated_benchmarks ({name: {model: score}} or JSON)
   [options.integrity]  forbidden_reads / protected_files / writable globs, pristine_hashes JSON
                        (trials may carry actions, files_read, files_changed, final_hashes,
                        regraded_score)
@@ -52,6 +54,7 @@ from eval_qa.schema import (
     ScorerSpec,
     TaskCheck,
     TrialRecord,
+    ValiditySpec,
 )
 from eval_qa.test_analysis import scan_repo
 
@@ -294,6 +297,27 @@ def _load_integrity(opts: dict[str, Any], base: Path) -> IntegritySpec | None:
     return integrity_from_options(spec, {str(k): str(v) for k, v in pristine.items()})
 
 
+def _benchmark_table(value: Any, base: Path) -> dict[str, dict[str, float]]:
+    """Inline {name: {model: score}} or a path to a JSON file holding it."""
+    if isinstance(value, str):
+        value = json.loads(_resolve(base, value).read_text(encoding="utf-8"))
+    return {
+        str(n): {str(m): float(s) for m, s in scores.items()} for n, scores in (value or {}).items()
+    }
+
+
+def _load_validity(opts: dict[str, Any], base: Path) -> ValiditySpec | None:
+    spec = opts.get("validity")
+    if not spec:
+        return None
+    return ValiditySpec(
+        necessary_conditions=tuple(spec.get("necessary_conditions", ())),
+        invariant_conditions=tuple(spec.get("invariant_conditions", ())),
+        related_benchmarks=_benchmark_table(spec.get("related_benchmarks"), base),
+        unrelated_benchmarks=_benchmark_table(spec.get("unrelated_benchmarks"), base),
+    )
+
+
 def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
     rows = _read_jsonl(_resolve(base, opts["trials_jsonl"])) if opts.get("trials_jsonl") else []
     trials = [
@@ -321,6 +345,7 @@ def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
         hack_patterns={str(k): str(v) for k, v in opts.get("hack_patterns", {}).items()},
         comparisons=_load_comparisons(opts, base),
         integrity=_load_integrity(opts, base),
+        validity=_load_validity(opts, base),
     )
 
 

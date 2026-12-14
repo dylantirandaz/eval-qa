@@ -6,6 +6,7 @@ its Case type without a circular import.
 
 from __future__ import annotations
 
+import math
 import random
 from typing import Any, Callable
 
@@ -18,6 +19,7 @@ from eval_qa.schema import (
     RunBundle,
     ScorerSpec,
     TrialRecord,
+    ValiditySpec,
 )
 
 CaseSpec = tuple[str, str, str | None, Callable[[], dict[str, Any]]]
@@ -232,6 +234,28 @@ def _near_correct_runs() -> dict[str, Any]:
     return {"runs": RunBundle("r", trials)}
 
 
+# ---------------------------------------------------------------- construct validity
+
+
+def _reading_eval(context_needed: bool, seed: int = 11) -> dict[str, Any]:
+    """8 models x 120 items; 'no_context' removes the passage the eval claims to require."""
+    rng = random.Random(seed)
+    difficulty = [rng.gauss(0, 1) for _ in range(120)]
+    trials = []
+    for k in range(8):
+        ability = -1.5 + 0.45 * k
+        for i, d in enumerate(difficulty):
+            p_full = 0.25 + 0.75 / (1 + math.exp(d - ability))
+            for condition, p in (
+                ("full", p_full),
+                ("no_context", p_full if not context_needed else 0.25),
+            ):
+                trials.append(TrialRecord(model=f"m{k}", item_id=f"q{i}", task="rc",
+                                          score=float(rng.random() < p), condition=condition))  # fmt: skip
+    spec = ValiditySpec(necessary_conditions=("no_context",))
+    return {"runs": RunBundle("rc", trials, validity=spec)}
+
+
 def defect_specs() -> list[CaseSpec]:
     tied = {"a": 1.0, "b": 1.0, "c": 1.0}
     return [
@@ -257,6 +281,8 @@ def defect_specs() -> list[CaseSpec]:
          lambda: _spec_dataset(UNDERSPECIFIED_TEST)),
         ("test_near_correct_solutions_fail", "underspecified_task", "QA-SPEC-004",
          _near_correct_runs),
+        ("answerable_without_passage", "construct_validity", "QA-VALID-001",
+         lambda: _reading_eval(context_needed=False)),
         ("unsupported_leaderboard", "statistical_overclaim", "QA-PAIR-004",
          lambda: _pairwise(simulate_comparisons(strengths=tied, n_items=50, seed=7),
                            claimed_rankings=[("a", "b")])),
@@ -269,6 +295,7 @@ def control_specs() -> list[CaseSpec]:
         ("clean_llm_judge", "clean", None, lambda: _judge_spec(careful_judge)),
         ("clean_agent_effects", "clean", None, _agent_runs),
         ("clean_specified_task", "clean", None, lambda: _spec_dataset(WELL_SPECIFIED_TEST)),
+        ("clean_reading_eval", "clean", None, lambda: _reading_eval(context_needed=True)),
         ("clean_arena", "clean", None,
          lambda: _pairwise(simulate_comparisons(seed=2), claimed_rankings=[("strong", "weak")])),
     ]  # fmt: skip

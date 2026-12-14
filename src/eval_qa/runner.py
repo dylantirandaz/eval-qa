@@ -17,6 +17,7 @@ from eval_qa.checks import (
     audit_task_validity,
     audit_transcripts,
 )
+from eval_qa.checks.construct_validity import audit_construct_validity, has_validity_signal
 from eval_qa.checks.contamination import has_contamination_signal
 from eval_qa.checks.outcome_integrity import audit_outcome_integrity, has_integrity_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
@@ -57,6 +58,12 @@ def apply_waivers(findings: list[Finding], waivers: list[Waiver]) -> list[Findin
     return out
 
 
+def _primary_runs(runs: RunBundle | None) -> RunBundle | None:
+    if runs is None or all(tr.condition == "full" for tr in runs.trials):
+        return runs
+    return replace(runs, trials=[tr for tr in runs.trials if tr.condition == "full"])
+
+
 def _plan_pillars(
     dataset: DatasetBundle | None,
     scorers: list[ScorerSpec] | None,
@@ -65,7 +72,11 @@ def _plan_pillars(
     tasks: list[TaskCheck] | None,
     th: Thresholds,
 ) -> dict[str, tuple[str | None, Callable[[], list[Finding]]]]:
-    """Map each pillar to (skip_reason or None, thunk). A pillar runs only when its inputs exist."""
+    """Map each pillar to (skip_reason or None, thunk). A pillar runs only when its inputs exist.
+    Only construct_validity sees ablated/transformed trials; every other pillar audits the eval
+    as specified (condition == "full")."""
+    all_runs = runs
+    runs = _primary_runs(runs)
     has_runs = runs is not None and bool(runs.trials)
     no_comparisons = (
         None
@@ -126,6 +137,12 @@ def _plan_pillars(
             lambda: audit_contamination(runs, th),
         ),
         "pairwise": (no_comparisons, lambda: audit_pairwise(runs, th)),
+        "construct_validity": (
+            None
+            if has_validity_signal(all_runs)
+            else "no [options.validity] spec with trials under ablated/transformed conditions",
+            lambda: audit_construct_validity(all_runs, th),
+        ),
         "outcome_integrity": (
             no_runs
             or (

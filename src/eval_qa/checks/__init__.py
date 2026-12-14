@@ -1,6 +1,7 @@
 """Harness-agnostic QA audit pillars."""
 
 from eval_qa.checks.cohorts_ceilings import audit_cohorts_and_ceilings
+from eval_qa.checks.construct_validity import audit_construct_validity
 from eval_qa.checks.contamination import audit_contamination
 from eval_qa.checks.data_hygiene import audit_data_hygiene
 from eval_qa.checks.fairness_gaming import audit_fairness_and_gaming
@@ -15,6 +16,7 @@ from eval_qa.checks.transcripts import audit_transcripts
 
 __all__ = [
     "audit_cohorts_and_ceilings",
+    "audit_construct_validity",
     "audit_contamination",
     "audit_data_hygiene",
     "audit_fairness_and_gaming",

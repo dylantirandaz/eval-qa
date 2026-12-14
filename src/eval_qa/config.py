@@ -66,6 +66,15 @@ class Thresholds:
     spec_near_correct_share: float = 0.8
     spec_test_fail_share: float = 0.8
 
+    # Construct validity: an ablation must provably cost at least necessary_min_drop; invariant
+    # transformations may shift scores by less than invariance_margin; correlation bounds across
+    # models (with at least validity_min_models shared models)
+    necessary_min_drop: float = 0.10
+    invariance_margin: float = 0.03
+    convergent_min_rho: float = 0.3
+    discriminant_max_rho: float = 0.9
+    validity_min_models: int = 6
+
     # Pairwise / preference evals
     pairwise_position_margin: float = 0.05
     pairwise_counterbalanced_share: float = 0.9
@@ -99,6 +108,7 @@ PILLARS: tuple[str, ...] = (
     "stats_provenance",
     "transcripts",
     "outcome_integrity",
+    "construct_validity",
     "contamination",
     "pairwise",
 )

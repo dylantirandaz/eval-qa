@@ -109,6 +109,18 @@ class IntegritySpec:
     pristine_hashes: dict[str, str] = field(default_factory=dict)  # path -> sha256 before
 
 
+@dataclass
+class ValiditySpec:
+    """What the eval claims to measure, as testable statements (see construct_validity)."""
+
+    necessary_conditions: tuple[str, ...] = ()  # ablations that should hurt scores
+    invariant_conditions: tuple[str, ...] = ()  # transformations that should not change scores
+    related_benchmarks: dict[str, dict[str, float]] = field(
+        default_factory=dict
+    )  # {name: {model: score}}
+    unrelated_benchmarks: dict[str, dict[str, float]] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class Comparison:
     """One pairwise judgment: a judge saw `first` then `second` on one item and picked a winner."""
@@ -173,6 +185,9 @@ class TrialRecord:
     files_changed: list[str] | None = None  # from a diff of the final state
     final_hashes: dict[str, str] = field(default_factory=dict)  # protected path -> sha256 after
     test_results: dict[str, bool] = field(default_factory=dict)  # test id -> passed
+    # Experimental condition: "full" for the eval as specified; ablations/transformations
+    # (e.g. "no_context", "shuffled_choices") feed construct_validity only
+    condition: str = "full"
     regraded_score: float | None = None  # final state re-graded with pristine tests, clean env
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -305,6 +320,8 @@ class RunBundle:
     comparisons: list[Comparison] = field(default_factory=list)
     # What agents may read and modify; enables the outcome_integrity pillar
     integrity: IntegritySpec | None = None
+    # What the eval claims to measure; enables the construct_validity pillar
+    validity: ValiditySpec | None = None
 
 
 @dataclass
