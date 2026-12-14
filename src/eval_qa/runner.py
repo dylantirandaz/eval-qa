@@ -7,13 +7,17 @@ from typing import Callable
 
 from eval_qa.checks import (
     audit_cohorts_and_ceilings,
+    audit_contamination,
     audit_fairness_and_gaming,
     audit_scorer_and_verifier,
     audit_shortcuts_and_selection,
     audit_splits_and_leakage,
     audit_stats_and_provenance,
     audit_task_validity,
+    audit_transcripts,
 )
+from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.schema import (
     AuditReport,
@@ -81,6 +85,24 @@ def _plan_pillars(
         "cohorts_ceilings": (no_runs, lambda: audit_cohorts_and_ceilings(runs, th)),
         "fairness_gaming": (no_runs, lambda: audit_fairness_and_gaming(runs, th)),
         "stats_provenance": (no_runs, lambda: audit_stats_and_provenance(runs, th)),
+        "transcripts": (
+            no_runs
+            or (
+                None
+                if has_transcript_signal(runs)
+                else "trials carry no transcript, error, stop_reason, or success fields"
+            ),
+            lambda: audit_transcripts(runs, th),
+        ),
+        "contamination": (
+            no_runs
+            or (
+                None
+                if has_contamination_signal(runs)
+                else "no canary_guid or model_cutoffs supplied"
+            ),
+            lambda: audit_contamination(runs, th),
+        ),
     }
 
 

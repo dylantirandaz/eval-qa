@@ -44,6 +44,17 @@ class Thresholds:
     rescaled_rate_warning: float = 0.05
     sharpening_gain_blocker: float = 0.01
 
+    # Transcripts & contamination
+    infra_failure_rate_blocker: float = 0.01
+    refusal_rate_warning: float = 0.02
+    truncation_rate_warning: float = 0.02
+    suspicious_min_median_tool_calls: float = 3.0
+    unsolved_min_attempts: int = 5
+    judge_min_agreement: float = 0.8
+    judge_min_labels: int = 20
+    max_judge_trials: int = 200
+    contamination_gap_margin: float = 0.05
+
     # Pillar 6: Stats & provenance
     significance_alpha: float = 0.05
     headroom_weight_ratio_blocker: float = 2.5
@@ -75,6 +86,8 @@ class AuditConfig:
     fail_on_warning: bool = False
     thresholds: Thresholds = field(default_factory=Thresholds)
     waivers: list[Waiver] = field(default_factory=list)
+    # Optional [judge] table: model, api_url, api_key_env, calibration_jsonl
+    judge: dict[str, Any] = field(default_factory=dict)
     base_dir: Path = field(default_factory=Path.cwd)
 
 
@@ -120,5 +133,6 @@ def load_config(path: Path) -> AuditConfig:
         fail_on_warning=bool(raw.get("fail_on_warning", False)),
         thresholds=thresholds,
         waivers=waivers,
+        judge=dict(raw.get("judge", {})),
         base_dir=path.parent,
     )

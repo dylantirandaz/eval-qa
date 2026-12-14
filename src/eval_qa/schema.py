@@ -23,6 +23,8 @@ class EvidenceKind(str, Enum):
 
     PROOF = "PROOF"
     STATISTICAL = "STATISTICAL"
+    # Pattern or LLM-judge evidence over transcripts: a lead for human review, not a proof
+    HEURISTIC = "HEURISTIC"
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,12 @@ class TrialRecord:
     truncated: bool = False
     urls: list[str] = field(default_factory=list)
     queries: list[str] = field(default_factory=list)
+    # Transcript-level evidence for triage (agent actions, tool output, final message)
+    transcript: str | None = None
+    error: str | None = None
+    stop_reason: str | None = None
+    success: bool | None = None
+    item_date: str | None = None  # ISO date the item was created/published (contamination probe)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -238,6 +246,15 @@ class RunBundle:
     source_portal_domains: tuple[str, ...] = ()
     # Optional task weighting mode check
     reported_aggregate_scores: dict[str, float] = field(default_factory=dict)
+    # Contamination: benchmark canary string and per-model training cutoff dates (ISO)
+    canary_guid: str | None = None
+    model_cutoffs: dict[str, str] = field(default_factory=dict)
+    # Extra reward-hacking regexes {name: pattern} scanned in credited transcripts
+    hack_patterns: dict[str, str] = field(default_factory=dict)
+    # Optional LLM transcript judge: (trial) -> {"category": str, "rationale": str}
+    judge_fn: Callable[[TrialRecord], dict[str, Any]] | None = None
+    # Human labels for judge calibration: [{"model", "item_id", "trial_index", "category"}]
+    judge_calibration: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

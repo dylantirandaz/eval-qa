@@ -241,6 +241,9 @@ def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
         claimed_rankings=[tuple(pair) for pair in opts.get("claimed_rankings", [])],
         self_contamination_domains=tuple(opts.get("self_contamination_domains", ())),
         source_portal_domains=tuple(opts.get("source_portal_domains", ())),
+        canary_guid=opts.get("canary_guid"),
+        model_cutoffs={str(k): str(v) for k, v in opts.get("model_cutoffs", {}).items()},
+        hack_patterns={str(k): str(v) for k, v in opts.get("hack_patterns", {}).items()},
     )
 
 

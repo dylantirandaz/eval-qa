@@ -9,8 +9,10 @@ from pathlib import Path
 
 from eval_qa import propose, report
 from eval_qa.adapters import load_target
-from eval_qa.config import load_config
+from eval_qa.config import AuditConfig, load_config
+from eval_qa.llm import DEFAULT_API_KEY_ENV, DEFAULT_API_URL, make_http_judge
 from eval_qa.runner import run_audit
+from eval_qa.schema import RunBundle
 
 SAMPLE_CONFIG = """# eval-qa configuration (harness-agnostic benchmark QA & CI gate)
 target = "my-benchmark"
@@ -48,6 +50,12 @@ shortcut_min_auroc_gain = 0.05
 ceiling_exceed_rate_blocker = 0.05
 query_budget_ratio_blocker = 1.5
 
+# Optional LLM transcript judge, used only with `eval-qa check --llm-judge`. Its findings stay at
+# WARNING until it agrees with your human labels (calibration_jsonl) on enough trials.
+# [judge]
+# model = "anthropic/claude-sonnet-4.5"
+# calibration_jsonl = "runs/human_labels.jsonl"   # {"model", "item_id", "trial_index", "category"}
+
 # Signed waivers downgrade an intentional property to a logged DISCLOSURE (never silently hidden):
 # [[waivers]]
 # rule_id = "QA-WEB-003"
@@ -55,6 +63,28 @@ query_budget_ratio_blocker = 1.5
 # owner = "eval-team"
 # reason = "Open-book web track is explicitly documented as an upper bound."
 """
+
+
+def attach_judge(cfg: AuditConfig, runs: RunBundle | None) -> None:
+    """Wire the configured LLM transcript judge and its human calibration labels into `runs`."""
+    if runs is None:
+        raise SystemExit("--llm-judge needs run trials (trials_jsonl)")
+    if not cfg.judge.get("model"):
+        raise SystemExit("--llm-judge needs a [judge] table with a model in the config")
+    runs.judge_fn = make_http_judge(
+        str(cfg.judge["model"]),
+        api_url=str(cfg.judge.get("api_url", DEFAULT_API_URL)),
+        api_key_env=str(cfg.judge.get("api_key_env", DEFAULT_API_KEY_ENV)),
+    )
+    labels_path = cfg.judge.get("calibration_jsonl")
+    if labels_path:
+        path = Path(labels_path)
+        path = path if path.is_absolute() else cfg.base_dir / path
+        runs.judge_calibration = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +107,11 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--sarif-out", type=Path, help="Write SARIF 2.1.0 report for GitHub CI")
     p_check.add_argument(
         "--fail-on-warning", action="store_true", help="Treat warnings as CI gate failures"
+    )
+    p_check.add_argument(
+        "--llm-judge",
+        action="store_true",
+        help="Run the [judge] LLM over transcripts (costs API calls; off by default)",
     )
 
     p_prop = sub.add_parser(
@@ -106,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.fail_on_warning:
             cfg.fail_on_warning = True
         loaded = load_target(cfg)
+        if args.llm_judge:
+            attach_judge(cfg, loaded.get("runs"))
         res = run_audit(
             target=cfg.target,
             dataset=loaded.get("dataset"),
