@@ -20,6 +20,7 @@ from eval_qa.checks import (
 from eval_qa.checks.contamination import has_contamination_signal
 from eval_qa.checks.outcome_integrity import audit_outcome_integrity, has_integrity_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
+from eval_qa.checks.task_spec import audit_task_spec, has_spec_signal
 from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.profiles import coverage
@@ -84,6 +85,12 @@ def _plan_pillars(
         "task_validity": (
             None if tasks else "no task checks supplied (reference solutions + grader)",
             lambda: audit_task_validity(tasks, th),
+        ),
+        "task_spec": (
+            None
+            if has_spec_signal(dataset, runs)
+            else "no test sources on items (test_files / test_source) or per-test results",
+            lambda: audit_task_spec(dataset, runs, th),
         ),
         "shortcuts": (
             None

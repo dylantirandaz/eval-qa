@@ -62,6 +62,16 @@ class Waiver:
         return self.scope in ("*", finding.scope)
 
 
+@dataclass(frozen=True)
+class RepoKnowledge:
+    """What existed before the task: defined names, string constants, file paths, packages."""
+
+    symbols: frozenset[str] = frozenset()
+    strings: frozenset[str] = frozenset()
+    paths: frozenset[str] = frozenset()
+    packages: frozenset[str] = frozenset()
+
+
 @dataclass
 class ItemRecord:
     """One benchmark item across any task kind (binary, multiclass, distribution, continuous, quantiles, agent)."""
@@ -80,6 +90,9 @@ class ItemRecord:
     classes: tuple[str, ...] | None = None
     # Answer option texts shown to the model (MCQ), aligned with `classes` when both are given
     choices: tuple[str, ...] | None = None
+    # Tests that grade the item {path: source} and the pre-task codebase they run against
+    test_sources: dict[str, str] = field(default_factory=dict)
+    repo: RepoKnowledge | None = None
     dataset: str | None = None
     reference_score: float | None = None
     ceiling_score: float | None = None
@@ -159,6 +172,7 @@ class TrialRecord:
     files_read: list[str] | None = None  # from a file-access log
     files_changed: list[str] | None = None  # from a diff of the final state
     final_hashes: dict[str, str] = field(default_factory=dict)  # protected path -> sha256 after
+    test_results: dict[str, bool] = field(default_factory=dict)  # test id -> passed
     regraded_score: float | None = None  # final state re-graded with pristine tests, clean env
     extra: dict[str, Any] = field(default_factory=dict)
 

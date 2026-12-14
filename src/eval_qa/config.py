@@ -59,6 +59,13 @@ class Thresholds:
     max_judge_trials: int = 200
     contamination_gap_margin: float = 0.05
 
+    # Task specification: a test is suspicious when, among at least spec_min_near_correct_attempts
+    # attempts that pass spec_near_correct_share of the task's other tests, it fails in
+    # spec_test_fail_share of them
+    spec_min_near_correct_attempts: int = 3
+    spec_near_correct_share: float = 0.8
+    spec_test_fail_share: float = 0.8
+
     # Pairwise / preference evals
     pairwise_position_margin: float = 0.05
     pairwise_counterbalanced_share: float = 0.9
@@ -84,6 +91,7 @@ PILLARS: tuple[str, ...] = (
     "data_hygiene",
     "scorer_fuzz",
     "task_validity",
+    "task_spec",
     "shortcuts",
     "splits_leakage",
     "cohorts_ceilings",

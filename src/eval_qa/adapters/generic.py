@@ -3,7 +3,9 @@
 Expected `[options]` keys (all optional):
   items_jsonl          JSONL of items (item_id, task, split, kind, prompt, visible_metadata, entities,
                        cluster, label, classes, choices, dataset, reference_score, ceiling_score, and for
-                       task validity: reference_answer, alt_answers, cheat_answers, null_answers)
+                       task validity: reference_answer, alt_answers, cheat_answers, null_answers;
+                       for task_spec: test_files or test_source, repo_dir)
+  repo_dir             pre-task codebase to scan for names/strings/paths (per item or global)
   trials_jsonl         JSONL of TrialRecord dicts
   comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}
   [options.integrity]  forbidden_reads / protected_files / writable globs, pristine_hashes JSON
@@ -32,6 +34,7 @@ import importlib
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -43,12 +46,14 @@ from eval_qa.schema import (
     DatasetBundle,
     IntegritySpec,
     ItemRecord,
+    RepoKnowledge,
     RunBundle,
     SandboxSpec,
     ScorerSpec,
     TaskCheck,
     TrialRecord,
 )
+from eval_qa.test_analysis import scan_repo
 
 SANDBOX_KEYS = (
     "public_dirs",
@@ -91,6 +96,34 @@ def load_callable(ref: str, base: Path) -> Callable[..., Any]:
     if not callable(fn):
         raise ValueError(f"{ref!r} does not name a callable")
     return fn
+
+
+def _test_sources(row: dict[str, Any], base: Path) -> dict[str, str]:
+    if row.get("test_source"):
+        return {str(row.get("test_path", "test_task.py")): str(row["test_source"])}
+    return {
+        str(f): _resolve(base, f).read_text(encoding="utf-8", errors="replace")
+        for f in row.get("test_files") or []
+    }
+
+
+def _attach_task_code(
+    items: list[ItemRecord], rows: list[dict[str, Any]], base: Path, opts: dict[str, Any]
+) -> list[ItemRecord]:
+    """Tests per item, plus what the pre-task repo defines (scanned once per directory)."""
+    scans: dict[Path, RepoKnowledge] = {}
+    out = []
+    for item, row in zip(items, rows):
+        repo_dir = row.get("repo_dir") or opts.get("repo_dir")
+        repo = None
+        if repo_dir:
+            path = _resolve(base, repo_dir)
+            if path not in scans:
+                scans[path] = scan_repo(path)
+            repo = scans[path]
+        sources = _test_sources(row, base)
+        out.append(replace(item, test_sources=sources, repo=repo) if sources or repo else item)
+    return out
 
 
 def _item_from_row(r: dict[str, Any]) -> ItemRecord:
@@ -309,7 +342,7 @@ def load(config: AuditConfig) -> dict[str, Any]:
     base = config.base_dir
     out: dict[str, Any] = {}
     rows = _read_jsonl(_resolve(base, opts["items_jsonl"])) if opts.get("items_jsonl") else []
-    items = [_item_from_row(r) for r in rows]
+    items = _attach_task_code([_item_from_row(r) for r in rows], rows, base, opts)
     if items:
         out["dataset"] = DatasetBundle(
             name=config.target,

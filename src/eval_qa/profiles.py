@@ -59,6 +59,13 @@ STRICT_GRADER = ErrorClass(
     ("scorer_fuzz",),
     "[options.scorer] with equivalent_answers",
 )
+UNDERSPECIFIED = ErrorClass(
+    "underspecified_tasks",
+    "Tests require names, messages, or files the statement never gives; tests near-correct "
+    "solutions consistently fail",
+    ("task_spec",),
+    "test_files per item (+ repo_dir for API names), or per-test results on trials",
+)
 BROKEN_GOLD = ErrorClass(
     "broken_reference",
     "Reference answer fails its own grader, no-op or cheat answers pass",
@@ -90,9 +97,10 @@ PROFILES: dict[str, Profile] = {
     ),
     "code": Profile(
         "Code generation graded by executing tests",
-        ("data_hygiene", "scorer_fuzz", "task_validity"),
+        ("data_hygiene", "scorer_fuzz", "task_validity", "task_spec"),
         (
             *COMMON,
+            UNDERSPECIFIED,
             ErrorClass(
                 "weak_tests",
                 "Tests pass a wrong or stub solution",
@@ -114,6 +122,7 @@ PROFILES: dict[str, Profile] = {
         (
             *COMMON,
             BROKEN_GOLD,
+            UNDERSPECIFIED,
             ErrorClass(
                 "sandbox_leaks_answers",
                 "Tests, solutions, or answer files reachable from the agent's environment",

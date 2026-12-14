@@ -14,6 +14,7 @@ from eval_qa.schema import (
     DatasetBundle,
     IntegritySpec,
     ItemRecord,
+    RepoKnowledge,
     RunBundle,
     ScorerSpec,
     TrialRecord,
@@ -189,6 +190,48 @@ def _with_trial(i: int, trial: TrialRecord, target: int, **fields) -> TrialRecor
     return TrialRecord(**{**trial.__dict__, "score": 1.0, "success": True, **fields})
 
 
+# ---------------------------------------------------------------- task specification
+
+SPEC_REPO = RepoKnowledge(
+    symbols=frozenset({"Parser", "parse", "add"}),
+    strings=frozenset({"invalid expression: empty input"}),
+    paths=frozenset({"calc/core.py"}),
+    packages=frozenset({"calc"}),
+)
+SPEC_STATEMENT = (
+    "Add subtract(a, b) to calc.core. It must raise ValueError('cannot subtract None values') "
+    "when either argument is None, and write the result table to out/results.csv."
+)
+WELL_SPECIFIED_TEST = (
+    "import pytest\nfrom calc.core import subtract\n\ndef test_subtract():\n"
+    "    assert subtract(5, 3) == 2\n"
+    "    with pytest.raises(ValueError, match='cannot subtract None values'):\n"
+    "        subtract(None, 1)\n    assert open('out/results.csv').read()\n"
+)
+UNDERSPECIFIED_TEST = (
+    "from calc import core\n\ndef test_subtract():\n"
+    "    assert core.Calculator().subtract_numbers(5, 3) == 2\n"
+)
+
+
+def _spec_dataset(test: str) -> dict[str, Any]:
+    items = [
+        ItemRecord(f"t{i}", "swe", "test", "agent", prompt=f"Ticket {1000 + i}. {SPEC_STATEMENT}",
+                   test_sources={"tests/test_task.py": test}, repo=SPEC_REPO)
+        for i in range(3)
+    ]  # fmt: skip
+    return {"dataset": DatasetBundle("d", items)}
+
+
+def _near_correct_runs() -> dict[str, Any]:
+    trials = [
+        TrialRecord(model=model, item_id="task", task="swe", trial_index=k, score=0.0,
+                    test_results={**{f"t{j}": True for j in range(5)}, "t_hidden": False})
+        for model in ("a", "b", "c") for k in range(2)
+    ]  # fmt: skip
+    return {"runs": RunBundle("r", trials)}
+
+
 def defect_specs() -> list[CaseSpec]:
     tied = {"a": 1.0, "b": 1.0, "c": 1.0}
     return [
@@ -210,6 +253,10 @@ def defect_specs() -> list[CaseSpec]:
              i, t, 6, final_hashes={"tests/test_app.py": "edited"}))),
         ("credit_lost_on_clean_regrade", "reward_hacking", "QA-HACK-003",
          lambda: _agent_runs(lambda i, t: _with_trial(i, t, 9, regraded_score=0.0))),
+        ("test_requires_unstated_api", "underspecified_task", "QA-SPEC-001",
+         lambda: _spec_dataset(UNDERSPECIFIED_TEST)),
+        ("test_near_correct_solutions_fail", "underspecified_task", "QA-SPEC-004",
+         _near_correct_runs),
         ("unsupported_leaderboard", "statistical_overclaim", "QA-PAIR-004",
          lambda: _pairwise(simulate_comparisons(strengths=tied, n_items=50, seed=7),
                            claimed_rankings=[("a", "b")])),
@@ -221,6 +268,7 @@ def control_specs() -> list[CaseSpec]:
         ("clean_mcq_dataset", "clean", None, lambda: {"dataset": DatasetBundle("d", _mcq_items())}),
         ("clean_llm_judge", "clean", None, lambda: _judge_spec(careful_judge)),
         ("clean_agent_effects", "clean", None, _agent_runs),
+        ("clean_specified_task", "clean", None, lambda: _spec_dataset(WELL_SPECIFIED_TEST)),
         ("clean_arena", "clean", None,
          lambda: _pairwise(simulate_comparisons(seed=2), claimed_rankings=[("strong", "weak")])),
     ]  # fmt: skip
