@@ -72,6 +72,12 @@ BROKEN_GOLD = ErrorClass(
     ("task_validity",),
     "reference_answer per item (cheat_answers / null_answers optional)",
 )
+WRONG_GOLD = ErrorClass(
+    "wrong_gold_labels",
+    "Strong models agree on a non-gold answer; weaker models beat stronger ones on an item",
+    ("item_analysis",),
+    "gold labels plus parsed answers from at least 3 models (15+ models with repeated rollouts for discrimination)",
+)
 CONSTRUCT = ErrorClass(
     "construct_validity",
     "Claimed-necessary inputs not needed, scores sensitive to irrelevant presentation, no "
@@ -87,6 +93,7 @@ PROFILES: dict[str, Profile] = {
         ("data_hygiene", "shortcuts", "scorer_fuzz"),
         (
             *COMMON,
+            WRONG_GOLD,
             ErrorClass(
                 "answer_key_shortcuts",
                 "Labels predictable from metadata, wording, or class priors without the task",
@@ -100,7 +107,7 @@ PROFILES: dict[str, Profile] = {
     "short_answer": Profile(
         "Free-form short answers graded by exact match, normalization, or extraction",
         ("data_hygiene", "scorer_fuzz", "task_validity"),
-        (*COMMON, LENIENT_GRADER, STRICT_GRADER, BROKEN_GOLD),
+        (*COMMON, WRONG_GOLD, LENIENT_GRADER, STRICT_GRADER, BROKEN_GOLD),
     ),
     "code": Profile(
         "Code generation graded by executing tests",

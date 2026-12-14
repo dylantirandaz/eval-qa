@@ -66,6 +66,14 @@ class Thresholds:
     spec_near_correct_share: float = 0.8
     spec_test_fail_share: float = 0.8
 
+    # Item analysis: a likely wrong gold label needs consensus_min_models above-median models
+    # agreeing on one non-gold answer, being consensus_min_share of those answering; negative
+    # discrimination is screened at false-discovery rate discrimination_fdr
+    consensus_min_models: int = 3
+    consensus_min_share: float = 0.8
+    discrimination_min_models: int = 15
+    discrimination_fdr: float = 0.05
+
     # Construct validity: an ablation must provably cost at least necessary_min_drop; invariant
     # transformations may shift scores by less than invariance_margin; correlation bounds across
     # models (with at least validity_min_models shared models)
@@ -101,6 +109,7 @@ PILLARS: tuple[str, ...] = (
     "scorer_fuzz",
     "task_validity",
     "task_spec",
+    "item_analysis",
     "shortcuts",
     "splits_leakage",
     "cohorts_ceilings",

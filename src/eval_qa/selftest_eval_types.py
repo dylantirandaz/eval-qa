@@ -256,6 +256,29 @@ def _reading_eval(context_needed: bool, seed: int = 11) -> dict[str, Any]:
     return {"runs": RunBundle("rc", trials, validity=spec)}
 
 
+# ---------------------------------------------------------------- item analysis
+
+
+def _mcq_with_labels(wrong_gold: frozenset[int], seed: int = 13) -> dict[str, Any]:
+    """10 models x 200 MCQ items; on `wrong_gold` items the dataset label is not the true answer."""
+    rng = random.Random(seed)
+    items, trials = [], []
+    for i in range(200):
+        truth = rng.choice("ABCD")
+        label = "ABCD"[("ABCD".index(truth) + 1) % 4] if i in wrong_gold else truth
+        items.append(ItemRecord(f"q{i}", "mcq", "test", "mcq", prompt=f"Item {i}: which option?",
+                                label=label))  # fmt: skip
+        difficulty = rng.gauss(0, 1)
+        for k in range(10):
+            p_true = 0.25 + 0.75 / (1 + math.exp(difficulty - (-1.0 + 0.4 * k)))
+            answer = (
+                truth if rng.random() < p_true else rng.choice([x for x in "ABCD" if x != truth])
+            )
+            trials.append(TrialRecord(model=f"m{k}", item_id=f"q{i}", task="mcq",
+                                      parsed_prediction=answer, score=float(answer == label)))  # fmt: skip
+    return {"dataset": DatasetBundle("mcq", items), "runs": RunBundle("mcq", trials)}
+
+
 def defect_specs() -> list[CaseSpec]:
     tied = {"a": 1.0, "b": 1.0, "c": 1.0}
     return [
@@ -281,6 +304,8 @@ def defect_specs() -> list[CaseSpec]:
          lambda: _spec_dataset(UNDERSPECIFIED_TEST)),
         ("test_near_correct_solutions_fail", "underspecified_task", "QA-SPEC-004",
          _near_correct_runs),
+        ("mislabeled_gold_answers", "wrong_gold", "QA-ITEM-001",
+         lambda: _mcq_with_labels(frozenset({5, 40, 77}))),
         ("answerable_without_passage", "construct_validity", "QA-VALID-001",
          lambda: _reading_eval(context_needed=False)),
         ("unsupported_leaderboard", "statistical_overclaim", "QA-PAIR-004",
@@ -296,6 +321,7 @@ def control_specs() -> list[CaseSpec]:
         ("clean_agent_effects", "clean", None, _agent_runs),
         ("clean_specified_task", "clean", None, lambda: _spec_dataset(WELL_SPECIFIED_TEST)),
         ("clean_reading_eval", "clean", None, lambda: _reading_eval(context_needed=True)),
+        ("clean_labeled_mcq", "clean", None, lambda: _mcq_with_labels(frozenset())),
         ("clean_arena", "clean", None,
          lambda: _pairwise(simulate_comparisons(seed=2), claimed_rankings=[("strong", "weak")])),
     ]  # fmt: skip

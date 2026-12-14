@@ -19,6 +19,7 @@ from eval_qa.checks import (
 )
 from eval_qa.checks.construct_validity import audit_construct_validity, has_validity_signal
 from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.item_analysis import audit_item_analysis, has_item_signal
 from eval_qa.checks.outcome_integrity import audit_outcome_integrity, has_integrity_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
 from eval_qa.checks.task_spec import audit_task_spec, has_spec_signal
@@ -102,6 +103,12 @@ def _plan_pillars(
             if has_spec_signal(dataset, runs)
             else "no test sources on items (test_files / test_source) or per-test results",
             lambda: audit_task_spec(dataset, runs, th),
+        ),
+        "item_analysis": (
+            None
+            if has_item_signal(dataset, runs)
+            else "needs gold labels and runs from at least 3 models",
+            lambda: audit_item_analysis(dataset, runs, th),
         ),
         "shortcuts": (
             None
