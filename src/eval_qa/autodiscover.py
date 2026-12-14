@@ -20,7 +20,7 @@ from eval_qa.adapters import generic as generic_adapter
 from eval_qa.adapters import harbor as harbor_adapter
 from eval_qa.adapters import load_target
 from eval_qa.config import PILLARS, AuditConfig, load_config
-from eval_qa.harbor_tasks import find_task_root
+from eval_qa.harbor_tasks import find_task_dirs
 from eval_qa.schema import SandboxSpec
 
 _IGNORED_DIRS = frozenset(
@@ -59,7 +59,7 @@ class DiscoveryResult:
 def _is_harbor_export_dir(directory: Path) -> bool:
     if not directory.is_dir():
         return False
-    if find_task_root(directory) is not None:
+    if find_task_dirs(directory):
         return True
     try:
         for child in directory.iterdir():

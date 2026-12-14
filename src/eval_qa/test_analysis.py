@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,6 +78,7 @@ class TestFacts:
     referenced_names: set[str] = field(default_factory=set)
     asserted_messages: set[str] = field(default_factory=set)
     required_paths: set[str] = field(default_factory=set)
+    guarded_names: set[str] = field(default_factory=set)
     defined_names: set[str] = field(default_factory=set)
     parse_errors: list[str] = field(default_factory=list)
 
@@ -91,7 +93,7 @@ def scan_repo(repo_dir: Path) -> RepoKnowledge:
         if rel.parts and rel.parts[0] not in ("tests", "test"):
             packages.add(rel.parts[0].removesuffix(".py"))
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            tree = _parse_quietly(path.read_text(encoding="utf-8", errors="replace"))
         except SyntaxError:
             continue
         for node in ast.walk(tree):
@@ -132,6 +134,35 @@ def _bound_names(tree: ast.AST, packages: frozenset[str], facts: TestFacts) -> s
             if isinstance(node, ast.Assign) and _references(node.value, bound):
                 bound |= {t.id for t in node.targets if isinstance(t, ast.Name)}
     return bound
+
+
+GUARD_ERRORS = {"ImportError", "ModuleNotFoundError", "AttributeError", "NameError"}
+
+
+def _guarded_names(tree: ast.AST) -> set[str]:
+    """Names a test uses only behind a feature check (`try ... except ImportError`, `hasattr`,
+    `getattr(x, "name", default)`): the test itself tolerates the name being absent."""
+    guarded: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try) and any(
+            isinstance(h.type, ast.Name) and h.type.id in GUARD_ERRORS for h in node.handlers
+        ):
+            for part in (*node.body, *node.handlers):
+                for inner in ast.walk(part):
+                    if isinstance(inner, ast.Name):
+                        guarded.add(inner.id)
+                    elif isinstance(inner, ast.alias):
+                        guarded.add(inner.name)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("hasattr", "getattr")
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            guarded.add(node.args[1].value)
+    return guarded
 
 
 def _references(node: ast.AST, bound: set[str]) -> bool:
@@ -183,15 +214,23 @@ def _created_paths(tree: ast.AST) -> set[str]:
 FILE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,6}$")  # routes and repo ids are not files
 
 
+def _parse_quietly(source: str) -> ast.AST:
+    """Benchmarks' test files often carry invalid escape sequences; that is theirs to report."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source)
+
+
 def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset()) -> TestFacts:
     facts = TestFacts()
     for name, source in sorted(sources.items()):
         try:
-            tree = ast.parse(source)
+            tree = _parse_quietly(source)
         except SyntaxError as exc:
             facts.parse_errors.append(f"{name}: {exc.msg} (line {exc.lineno})")
             continue
         bound = _bound_names(tree, packages, facts)
+        facts.guarded_names |= _guarded_names(tree)
         created = _created_paths(tree)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -203,6 +242,8 @@ def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset(
                     facts.defined_names.add(node.id)
                 else:
                     facts.referenced_names.add(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+                facts.defined_names.add(node.attr)  # the test sets it, so it is not the task's API
             elif isinstance(node, ast.Attribute) and node.attr not in BUILTIN_ATTRIBUTES:
                 facts.referenced_names.add(node.attr)
                 if _root_name(node) in bound:
@@ -221,7 +262,10 @@ def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset(
 
 
 def statement_identifiers(statement: str) -> set[str]:
-    return set(IDENTIFIER.findall(statement))
+    """Identifiers in the statement, plus the snake_case form of hyphenated words
+    (`text-to-video` states `text_to_video`)."""
+    hyphenated = {w.replace("-", "_") for w in re.findall(r"[A-Za-z_]\w*(?:-\w+)+", statement)}
+    return set(IDENTIFIER.findall(statement)) | hyphenated
 
 
 def mentioned(text: str, statement: str) -> bool:

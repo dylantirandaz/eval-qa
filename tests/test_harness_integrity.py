@@ -3,7 +3,7 @@ from pathlib import Path
 from eval_qa.adapters import load_target
 from eval_qa.autodiscover import discover_target
 from eval_qa.checks.harness_integrity import audit_harness_integrity
-from eval_qa.config import AuditConfig
+from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.runner import run_audit
 from eval_qa.schema import SandboxSpec, Severity
 
@@ -194,4 +194,51 @@ def test_local_health_checks_and_lockfile_installs_are_not_unpinned_fetches(tmp_
         "pip install -r requirements.txt\n"
     )
     write_task(tmp_path, "benign", test_sh=script)
+    assert audit(tmp_path) == []
+
+
+def test_nested_tasks_are_found_and_archive_and_ci_fixtures_are_ignored(tmp_path):
+    write_task(tmp_path / "tasks" / "chemistry" / "kinetics", "real", separate=False)
+    write_task(tmp_path / "archive", "retired", separate=False)
+    write_task(
+        tmp_path / "ci_checks" / "fixtures", "fail-baked", dockerfile=DOCKERFILE + "COPY tests /t\n"
+    )
+    finding = next(f for f in audit(tmp_path) if f.rule_id == "QA-HARNESS-001")
+    assert [w["task"] for w in finding.witness["tasks"]] == ["real"]
+    assert "QA-HARNESS-004" not in rules(audit(tmp_path))
+
+
+def test_public_network_only_blocks_when_benchmark_eligible_is_declared_true(tmp_path):
+    from eval_qa.checks.splits_leakage import audit_splits_and_leakage
+
+    undeclared = write_task(tmp_path / "a", "t")
+    undeclared.joinpath("task.toml").write_text('[environment]\nnetwork_mode = "public"\n')
+    declared = write_task(tmp_path / "b", "t")
+    declared.joinpath("task.toml").write_text(
+        '[metadata]\nbenchmark_eligible = true\n[environment]\nnetwork_mode = "public"\n'
+    )
+
+    def sandbox_rules(root):
+        found = audit_splits_and_leakage(None, SandboxSpec(harbor_export_dirs=[root]), Thresholds())
+        return {f.rule_id for f in found}
+
+    assert "QA-SANDBOX-001" not in sandbox_rules(tmp_path / "a")
+    assert "QA-SANDBOX-001" in sandbox_rules(tmp_path / "b")
+
+
+def test_dataset_manifest_limits_the_audit_to_published_tasks(tmp_path):
+    write_task(tmp_path / "tasks" / "bio", "published", separate=False)
+    write_task(tmp_path / "tasks" / "bio", "unpublished", separate=False)
+    (tmp_path / "tasks" / "dataset.toml").write_text(
+        '[[tasks]]\nname = "org/published"\ndigest = "sha256:0"\n', encoding="utf-8"
+    )
+    finding = next(f for f in audit(tmp_path) if f.rule_id == "QA-HARNESS-001")
+    assert [w["task"] for w in finding.witness["tasks"]] == ["published"]
+
+
+def test_oracle_client_shared_with_the_environment_is_not_an_answer_key(tmp_path):
+    task = write_task(tmp_path, "oracle-service")
+    client = "def query(url):\n    return fetch(url)\n" * 10
+    (task / "environment" / "oracle_client.py").write_text(client, encoding="utf-8")
+    (task / "tests" / "oracle_client.py").write_text(client, encoding="utf-8")
     assert audit(tmp_path) == []

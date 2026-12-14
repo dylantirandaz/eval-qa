@@ -164,7 +164,7 @@ TEST_PATCH = """diff --git a/tests/test_humidity.py b/tests/test_humidity.py
 TEST_FILE = (
     "import pytest\nfrom pvcalc import humidity\n\ndef test_existing(grid):\n    grid.isel(0)\n\n"
     "def test_rh(grid):\n    assert humidity.rh_from_tdew(20, 10) == 100.0\n"
-    "    with pytest.raises(ValueError, match='dew point cannot exceed air temperature'):\n"
+    '    with pytest.raises(ValueError, match="dew point cannot exceed air temperature"):\n'
     "        humidity.rh_from_tdew(10, 20)\n    assert grid.isel(1) == 1\n"
 )
 
@@ -189,3 +189,53 @@ def test_stated_names_and_messages_are_not_flagged():
         "temperature') when the dew point is higher."
     )
     assert item_gaps(_swe_item(statement)) == {}
+
+
+def _item_with_tests(test_file: str, test_patch: str = TEST_PATCH) -> ItemRecord:
+    return ItemRecord("swe-2", "pv", "test", "agent", prompt="Implement dew point conversion.",
+                      test_sources={"tests/test_humidity.py": test_file},
+                      solution_patch=SOLUTION_PATCH, test_patch=test_patch)  # fmt: skip
+
+
+def test_names_behind_a_feature_check_are_not_flagged():
+    guarded = (
+        "from pvcalc import humidity\n\ndef test_rh():\n"
+        "    try:\n        fn = humidity.rh_from_tdew\n    except AttributeError:\n        fn = None\n"
+        "    assert hasattr(humidity, 'Grid')\n"
+    )
+    assert "QA-SPEC-005" not in item_gaps(_item_with_tests(guarded))
+
+
+def test_generic_method_names_are_not_flagged():
+    patch = SOLUTION_PATCH.replace("def rh_from_tdew", "def run").replace("class Grid", "class Job")
+    item = ItemRecord("swe-3", "pv", "test", "agent", prompt="Implement dew point conversion.",
+                      test_sources={"tests/test_humidity.py": "def test_x(job):\n    job.run()\n"},
+                      solution_patch=patch, test_patch=TEST_PATCH)  # fmt: skip
+    assert "QA-SPEC-005" not in item_gaps(item)
+
+
+def test_messages_the_old_tests_already_assert_are_not_flagged():
+    old_assert = (
+        "import pytest\nfrom pvcalc import humidity\n\n"
+        "def test_old():\n    with pytest.raises(ValueError, match='dew point cannot exceed air temperature'):\n"
+        "        humidity.rh_from_tdew(10, 20)\n"
+    )
+    test_patch = (
+        TEST_PATCH.replace(
+            "+def test_rh(grid):\n",
+            "+def test_rh(grid):\n+    pass\n",
+        )
+        + ' def test_old():\n     with pytest.raises(ValueError, match="dew point cannot exceed air temperature"):\n'
+    )
+    assert "QA-SPEC-006" not in item_gaps(_item_with_tests(old_assert, test_patch))
+
+
+def test_attributes_the_test_assigns_and_hyphenated_statement_words_are_not_flagged():
+    patch = SOLUTION_PATCH.replace("def rh_from_tdew", "def text_to_video").replace(
+        "class Grid", "class Client"
+    )
+    tests = "def test_x(mock):\n    mock.isel = 3\n    assert mock.text_to_video() == 1\n"
+    item = ItemRecord("swe-4", "pv", "test", "agent", prompt="Add text-to-video support.",
+                      test_sources={"tests/test_humidity.py": tests},
+                      solution_patch=patch, test_patch=TEST_PATCH)  # fmt: skip
+    assert "QA-SPEC-005" not in item_gaps(item)

@@ -7,6 +7,7 @@ import tomllib
 from collections import Counter, defaultdict
 
 from eval_qa.config import Thresholds
+from eval_qa.harbor_tasks import find_task_dirs
 from eval_qa.schema import DatasetBundle, EvidenceKind, Finding, SandboxSpec, Severity
 
 # High-precision API key prefixes (avoids base64 false positives).
@@ -268,7 +269,7 @@ def audit_splits_and_leakage(
         for hdir in sandbox.harbor_export_dirs:
             if not hdir.is_dir():
                 continue
-            for task_toml in sorted(hdir.glob("*/task.toml")):
+            for task_toml in sorted(p / "task.toml" for p in find_task_dirs(hdir)):
                 data = tomllib.loads(task_toml.read_text(encoding="utf-8"))
                 meta = data.get("metadata", {})
                 env = data.get("environment", {})
@@ -288,7 +289,7 @@ def audit_splits_and_leakage(
                             scope=str(task_toml),
                         )
                     )
-                if env.get("network_mode") == "public" and meta.get("benchmark_eligible", True):
+                if env.get("network_mode") == "public" and meta.get("benchmark_eligible") is True:
                     findings.append(
                         Finding(
                             rule_id="QA-SANDBOX-001",
@@ -296,7 +297,7 @@ def audit_splits_and_leakage(
                             severity=Severity.BLOCKER,
                             evidence_kind=EvidenceKind.PROOF,
                             title="Public-network Harbor task marked benchmark_eligible=true",
-                            summary=f"{task_toml} allows unrestricted public network access without setting benchmark_eligible=false.",
+                            summary=f"{task_toml} allows unrestricted public network access while declaring benchmark_eligible=true.",
                             remediation="Enforce network_mode='allowlist' for canonical runs, or explicitly record benchmark_eligible=false.",
                             scope=str(task_toml),
                         )

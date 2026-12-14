@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from eval_qa.config import AuditConfig
-from eval_qa.harbor_tasks import HarborTask, find_task_root, read_harbor_tasks
+from eval_qa.harbor_tasks import HarborTask, find_task_dirs, read_harbor_tasks
 from eval_qa.schema import DatasetBundle, ItemRecord, SandboxSpec, ScorerSpec, TaskCheck
 
 PRIMARY_METRIC_BY_KIND = {
@@ -82,7 +82,7 @@ def _load_task_directories(export_dir: Path) -> dict[str, Any]:
 def load(config: AuditConfig) -> dict[str, Any]:
     opts = config.adapter_options
     export_dir = _resolve(config.base_dir, opts["export_dir"])
-    if find_task_root(export_dir) is not None and not any(
+    if find_task_dirs(export_dir) and not any(
         (d / "tests" / "score.py").is_file() for d in export_dir.iterdir() if d.is_dir()
     ):
         return _load_task_directories(export_dir)

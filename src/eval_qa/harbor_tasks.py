@@ -15,7 +15,7 @@ from pathlib import Path
 MAX_TEXT_BYTES = 400_000
 MIN_FINGERPRINT_BYTES = 64
 TEXT_SUFFIXES = (".sh", ".py", ".toml", ".json", ".yaml", ".yml", ".txt", "")
-ANSWER_FILE_NAME = re.compile(r"(expected|answers?\b|golden|oracle|ground[_-]?truth)", re.I)
+ANSWER_FILE_NAME = re.compile(r"(expected|answers?\b|golden|ground[_-]?truth)", re.I)
 NETWORK_FETCH = re.compile(
     r"\b(?:curl|wget|pip3? install|uv pip install|uvx|apt-get install|apt install|npm (?:install|i)|"
     r"cargo install|go install|git clone)\b"
@@ -155,7 +155,7 @@ def _image_sources(task_dir: Path) -> tuple[str, tuple[str, ...], bool]:
     text = "\n".join(texts)
     users = USER_LINE.findall(text)
     runs_as_root = not users or users[-1].lower() in ("root", "0")
-    return text, tuple(IMAGE_COPY.findall(text)), runs_as_root
+    return text, tuple(copy.strip() for copy in IMAGE_COPY.findall(text)), runs_as_root
 
 
 def read_harbor_task(task_dir: Path) -> HarborTask | None:
@@ -186,23 +186,51 @@ def read_harbor_task(task_dir: Path) -> HarborTask | None:
     )
 
 
-def find_task_root(directory: Path) -> Path | None:
-    """The directory whose children are Harbor tasks: `directory` itself or its `tasks/` folder."""
-    for candidate in (directory, directory / "tasks"):
-        if not candidate.is_dir():
+MAX_TASK_DEPTH = 4
+SKIPPED_DIRS = frozenset({"archive", "ci_checks", "node_modules", ".git"})
+
+
+def _is_task_dir(path: Path) -> bool:
+    return (path / "task.toml").is_file() and (path / "instruction.md").is_file()
+
+
+def _published_names(base: Path) -> frozenset[str] | None:
+    """Task names a `dataset.toml` publishes, or None when there is no manifest. Tasks on the
+    main branch that the manifest omits are not part of the benchmark."""
+    manifest = base / "dataset.toml"
+    if not manifest.is_file():
+        return None
+    try:
+        data = tomllib.loads(_read_text(manifest))
+    except tomllib.TOMLDecodeError:
+        return None
+    names = {str(entry.get("name", "")).rsplit("/", 1)[-1] for entry in data.get("tasks", [])}
+    return frozenset(names - {""}) or None
+
+
+def find_task_dirs(directory: Path) -> list[Path]:
+    """Task directories under `directory`, preferring its `tasks/` folder. Benchmarks nest tasks
+    (tasks/<domain>/<field>/<slug>) and keep archived tasks and CI fixtures beside them; only the
+    published tree counts."""
+    base = directory / "tasks" if (directory / "tasks").is_dir() else directory
+    published = _published_names(base)
+    found: list[Path] = []
+    pending = [(base, 0)]
+    while pending:
+        current, depth = pending.pop()
+        if _is_task_dir(current):
+            found.append(current)
+            continue
+        if depth >= MAX_TASK_DEPTH:
             continue
         try:
-            for child in candidate.iterdir():
-                if (child / "task.toml").is_file() and (child / "instruction.md").is_file():
-                    return candidate
+            children = sorted(p for p in current.iterdir() if p.is_dir())
         except OSError:
-            return None
-    return None
+            continue
+        pending.extend((p, depth + 1) for p in children if p.name not in SKIPPED_DIRS)
+    return sorted(p for p in found if published is None or p.name in published)
 
 
 def read_harbor_tasks(directory: Path) -> list[HarborTask]:
-    root = find_task_root(directory)
-    if root is None:
-        return []
-    tasks = (read_harbor_task(child) for child in sorted(root.iterdir()) if child.is_dir())
+    tasks = (read_harbor_task(path) for path in find_task_dirs(directory))
     return [task for task in tasks if task is not None]

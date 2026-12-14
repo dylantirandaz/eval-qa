@@ -116,6 +116,13 @@ def _pre_existing_test_text(item: ItemRecord) -> str:
     return "\n".join([tests.kept_text, *(line for line in current if line not in added)])
 
 
+GENERIC_NAMES = frozenset(
+    {"run", "main", "get", "post", "put", "patch", "delete", "read", "write", "open", "close",
+     "start", "stop", "call", "setup", "init", "load", "save", "send", "update", "execute",
+     "parse", "build", "create", "add", "remove", "name", "value", "data", "path", "id"}
+)  # fmt: skip
+
+
 def _solution_gaps(item: ItemRecord, facts: TestFacts) -> dict[str, list[str]]:
     """Names and messages the tests need that exist only because the reference solution adds them."""
     solution = patch_delta(item.solution_patch or "")
@@ -124,7 +131,8 @@ def _solution_gaps(item: ItemRecord, facts: TestFacts) -> dict[str, list[str]]:
     new_names = solution.added_defs - solution.removed_defs
     names = sorted(
         n
-        for n in (facts.project_names | facts.referenced_names) & new_names - facts.defined_names
+        for n in (facts.project_names | facts.referenced_names)
+        & new_names - facts.defined_names - facts.guarded_names - GENERIC_NAMES
         if not (n.startswith("__") and n.endswith("__"))
         and n not in stated
         and not re.search(rf"\b{re.escape(n)}\b", before_tests)
@@ -135,6 +143,7 @@ def _solution_gaps(item: ItemRecord, facts: TestFacts) -> dict[str, list[str]]:
         if not mentioned(m, item.prompt)
         and m.lower() in solution.added_text.lower()
         and m.lower() not in solution.kept_text.lower()
+        and m.lower() not in before_tests.lower()
     )
     return {k: v for k, v in (("QA-SPEC-005", names), ("QA-SPEC-006", messages)) if v}
 
