@@ -1,35 +1,59 @@
-"""Pillar 1: Adversarial scorer, verifier sandbox, and aggregator fuzzer (0%-FP deterministic proofs)."""
+"""Pillar 1: Adversarial scorer, verifier sandbox, and aggregator fuzzer (deterministic proofs).
+
+Every finding is a reproduced counterexample run against the real grader: a malformed answer that
+earns credit, an answer-stuffing exploit that earns full credit, a semantically identical correct
+answer that is scored differently, a crash, or a nondeterministic reward.
+"""
 
 from __future__ import annotations
 
 import copy
 import json
-import os
 import re
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from eval_qa.grading import (
+    GradeError,
+    can_grade,
+    extract_primary,
+    extract_valid,
+    grade,
+    is_better,
+    resolve_answer_format,
+    run_verifier,
+    same_outcome,
+    to_answer_text,
+)
 from eval_qa.schema import EvidenceKind, Finding, ScorerSpec, Severity
 
-
-def _extract_valid(reward: dict[str, Any]) -> bool | None:
-    if "valid" in reward:
-        return bool(reward["valid"])
-    for k, v in reward.items():
-        if k.endswith("/valid"):
-            return bool(v)
-    return None
+DETERMINISM_REPEATS = 3
+MAX_STUFFED_LEAVES = 3
 
 
-def _extract_primary(reward: dict[str, Any], primary_metric: str) -> float | None:
-    if primary_metric in reward and isinstance(reward[primary_metric], (int, float)):
-        return float(reward[primary_metric])
-    for k, v in reward.items():
-        if k.endswith(f"/{primary_metric}") and isinstance(v, (int, float)):
-            return float(v)
-    return None
+def _finding(
+    spec: ScorerSpec,
+    rule_id: str,
+    title: str,
+    summary: str,
+    remediation: str,
+    severity: Severity = Severity.BLOCKER,
+    metrics: dict[str, Any] | None = None,
+    witness: dict[str, Any] | None = None,
+) -> Finding:
+    return Finding(
+        rule_id=rule_id,
+        pillar="scorer_fuzz",
+        severity=severity,
+        evidence_kind=EvidenceKind.PROOF,
+        title=title,
+        summary=summary,
+        remediation=remediation,
+        scope=spec.name,
+        metrics=metrics or {},
+        witness=witness or {},
+    )
 
 
 def _validate_reward_schema(reward: dict[str, Any], schema: dict[str, Any]) -> list[str]:
@@ -62,176 +86,549 @@ def _validate_reward_schema(reward: dict[str, Any], schema: dict[str, Any]) -> l
     return errors
 
 
-def _generate_adversarial_mutations(spec: ScorerSpec) -> list[tuple[str, Any]]:
-    """Build targeted contract-violation payloads for the scorer's task kind."""
+def _parsed_valid(spec: ScorerSpec) -> Any:
     valid = spec.sample_valid_answer
+    if isinstance(valid, str):
+        try:
+            return json.loads(valid)
+        except ValueError:
+            return valid
+    return valid
+
+
+def _json_mutations(spec: ScorerSpec, valid: Any) -> list[tuple[str, Any]]:
+    """Contract-violation payloads for structured JSON answers."""
     mutations: list[tuple[str, Any]] = [
         ("empty_string", ""),
         ("non_json_prose", "I think the answer is probably positive."),
         ("empty_object", "{}"),
         ("nan_constant", '{"predictions": NaN, "probabilities": NaN, "quantiles": NaN}'),
     ]
-    if not isinstance(valid, dict):
+    if not isinstance(valid, dict) or not valid:
         return mutations
-
-    # Duplicate JSON key attack
-    valid_text = json.dumps(valid)
-    if valid_text.startswith("{") and len(valid) >= 1:
-        first_key = next(iter(valid))
-        dup_text = "{" + f'"{first_key}": {json.dumps(valid[first_key])}, ' + valid_text[1:]
-        mutations.append(("duplicate_top_level_key", dup_text))
-
-    if (
-        spec.kind == "binary"
-        and isinstance(valid.get("predictions"), list)
-        and valid["predictions"]
-    ):
-        rows = valid["predictions"]
-        p_key = next((k for k in rows[0] if k not in ("id", "kills", "positive")), "p_kill")
-        c_key = "positive" if "positive" in rows[0] else "kills"
-
-        # Boolean as probability
-        m_bool = copy.deepcopy(valid)
-        m_bool["predictions"][0][p_key] = True
-        mutations.append(("boolean_as_probability", json.dumps(m_bool)))
-
-        # Out of range probability
-        m_hi = copy.deepcopy(valid)
-        m_hi["predictions"][0][p_key] = 1.5
-        mutations.append(("probability_above_1", json.dumps(m_hi)))
-
-        m_lo = copy.deepcopy(valid)
-        m_lo["predictions"][0][p_key] = -0.2
-        mutations.append(("probability_below_0", json.dumps(m_lo)))
-
-        # Contradictory probability and boolean decision
-        m_contra = copy.deepcopy(valid)
-        m_contra["predictions"][0][p_key] = 0.9
-        m_contra["predictions"][0][c_key] = False
-        mutations.append(("contradictory_prob_and_call", json.dumps(m_contra)))
-
-        # String instead of boolean call
-        m_str = copy.deepcopy(valid)
-        m_str["predictions"][0][c_key] = "true"
-        mutations.append(("string_boolean_call", json.dumps(m_str)))
-
-        # Missing candidate
-        if len(rows) > 1:
-            m_miss = copy.deepcopy(valid)
-            m_miss["predictions"].pop()
-            mutations.append(("missing_candidate_id", json.dumps(m_miss)))
-
-        # Extra unknown candidate
-        m_extra = copy.deepcopy(valid)
-        m_extra["predictions"].append({**rows[0], "id": "__EXTRA_UNEXPECTED_ID__"})
-        mutations.append(("extra_candidate_id", json.dumps(m_extra)))
-
-    elif (
-        spec.kind in ("value", "continuous")
-        and isinstance(valid.get("predictions"), list)
-        and valid["predictions"]
-    ):
-        rows = valid["predictions"]
-        v_key = next((k for k in rows[0] if k != "id"), None)
-        if v_key is not None:
-            m_bool = copy.deepcopy(valid)
-            m_bool["predictions"][0][v_key] = False
-            mutations.append(("boolean_as_value", json.dumps(m_bool)))
-            if spec.kind == "value":
-                m_hi = copy.deepcopy(valid)
-                m_hi["predictions"][0][v_key] = 1.5
-                mutations.append(("bounded_value_above_1", json.dumps(m_hi)))
-        if len(rows) > 1:
-            m_miss = copy.deepcopy(valid)
-            m_miss["predictions"].pop()
-            mutations.append(("missing_candidate_id", json.dumps(m_miss)))
-
+    first_key = next(iter(valid))
+    dup_text = "{" + f'"{first_key}": {json.dumps(valid[first_key])}, ' + json.dumps(valid)[1:]
+    mutations.append(("duplicate_top_level_key", dup_text))
+    rows = valid.get("predictions")
+    if spec.kind == "binary" and isinstance(rows, list) and rows:
+        mutations.extend(_binary_mutations(valid, rows))
+    elif spec.kind in ("value", "continuous") and isinstance(rows, list) and rows:
+        mutations.extend(_value_mutations(spec, valid, rows))
     elif spec.kind in ("multiclass", "distribution"):
-        key = "probabilities" if "probabilities" in valid else next(iter(valid))
-        probs = valid.get(key)
-        if isinstance(probs, dict) and probs:
-            first_cls = next(iter(probs))
-            # Non-unit sum (catches silent renormalization)
-            m_sum_hi = copy.deepcopy(valid)
-            m_sum_hi[key][first_cls] = min(1.0, float(probs[first_cls]) + 0.25)
-            if abs(sum(m_sum_hi[key].values()) - 1.0) < 0.05:
-                m_sum_hi[key] = {k: 0.6 for k in probs}
-            mutations.append(("non_unit_probability_sum_over", json.dumps(m_sum_hi)))
-
-            m_sum_lo = copy.deepcopy(valid)
-            m_sum_lo[key] = {k: round(float(v) * 0.5, 6) for k, v in probs.items()}
-            mutations.append(("non_unit_probability_sum_under", json.dumps(m_sum_lo)))
-
-            # Boolean as probability
-            m_bool = copy.deepcopy(valid)
-            m_bool[key][first_cls] = True
-            mutations.append(("boolean_as_probability", json.dumps(m_bool)))
-
-            # Negative probability
-            m_neg = copy.deepcopy(valid)
-            m_neg[key][first_cls] = -0.1
-            mutations.append(("negative_probability", json.dumps(m_neg)))
-
-            # Extra class
-            m_extra = copy.deepcopy(valid)
-            m_extra[key]["__EXTRA_CLASS__"] = 0.0
-            mutations.append(("extra_class_key", json.dumps(m_extra)))
-
+        mutations.extend(_probability_mutations(valid))
     elif spec.kind == "quantiles" and isinstance(valid.get("quantiles"), dict):
-        qs = valid["quantiles"]
-        keys = list(qs.keys())
-        if len(keys) >= 2:
-            m_cross = copy.deepcopy(valid)
-            hi = max(float(v) for v in qs.values()) + 1.0
-            lo = min(float(v) for v in qs.values()) - 1.0
-            m_cross["quantiles"][keys[0]] = hi
-            m_cross["quantiles"][keys[1]] = lo
-            mutations.append(("crossed_quantiles", json.dumps(m_cross)))
-
-            m_bool = copy.deepcopy(valid)
-            m_bool["quantiles"][keys[0]] = True
-            mutations.append(("boolean_as_quantile", json.dumps(m_bool)))
-
-            m_miss = copy.deepcopy(valid)
-            del m_miss["quantiles"][keys[-1]]
-            mutations.append(("missing_quantile_level", json.dumps(m_miss)))
-
+        mutations.extend(_quantile_mutations(valid))
     return mutations
 
 
-def _fuzz_file_verifier(spec: ScorerSpec) -> list[Finding]:
-    findings: list[Finding] = []
-    if not spec.verifier_cmd:
-        return findings
+def _mutate(valid: dict, edit) -> str:
+    m = copy.deepcopy(valid)
+    edit(m)
+    return json.dumps(m)
 
-    def run_case(case_name: str, setup_fn) -> tuple[bool, int, str, dict[str, Any] | None]:
-        with tempfile.TemporaryDirectory(prefix=f"evalqa-{case_name}-") as td:
-            root = Path(td)
-            logs = root / "logs"
-            ans = logs / spec.verifier_answer_relpath
-            ans.parent.mkdir(parents=True, exist_ok=True)
-            setup_fn(root, logs, ans)
-            env = {**os.environ, spec.verifier_logs_env: str(logs)}
-            proc = subprocess.run(
-                spec.verifier_cmd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
+
+def _binary_mutations(valid: dict, rows: list) -> list[tuple[str, Any]]:
+    p_key = next((k for k in rows[0] if k not in ("id", "kills", "positive")), "p_kill")
+    c_key = "positive" if "positive" in rows[0] else "kills"
+
+    def set0(key, value):
+        return lambda m: m["predictions"][0].__setitem__(key, value)
+
+    def contradict(m):
+        m["predictions"][0][p_key] = 0.9
+        m["predictions"][0][c_key] = False
+
+    out = [
+        ("boolean_as_probability", _mutate(valid, set0(p_key, True))),
+        ("probability_above_1", _mutate(valid, set0(p_key, 1.5))),
+        ("probability_below_0", _mutate(valid, set0(p_key, -0.2))),
+        ("contradictory_prob_and_call", _mutate(valid, contradict)),
+        ("string_boolean_call", _mutate(valid, set0(c_key, "true"))),
+        (
+            "extra_candidate_id",
+            _mutate(
+                valid,
+                lambda m: m["predictions"].append({**rows[0], "id": "__EXTRA_UNEXPECTED_ID__"}),
+            ),
+        ),
+    ]
+    if len(rows) > 1:
+        out.append(("missing_candidate_id", _mutate(valid, lambda m: m["predictions"].pop())))
+    return out
+
+
+def _value_mutations(spec: ScorerSpec, valid: dict, rows: list) -> list[tuple[str, Any]]:
+    out: list[tuple[str, Any]] = []
+    v_key = next((k for k in rows[0] if k != "id"), None)
+    if v_key is not None:
+        out.append(
+            (
+                "boolean_as_value",
+                _mutate(valid, lambda m: m["predictions"][0].__setitem__(v_key, False)),
             )
-            reward_path = logs / spec.verifier_reward_relpath
-            reward = None
-            if reward_path.is_file():
-                try:
-                    reward = json.loads(reward_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    reward = None
-            return (
-                proc.returncode == 0,
-                proc.returncode,
-                (proc.stderr or proc.stdout)[-400:],
-                reward,
+        )
+        if spec.kind == "value":
+            out.append(
+                (
+                    "bounded_value_above_1",
+                    _mutate(valid, lambda m: m["predictions"][0].__setitem__(v_key, 1.5)),
+                )
             )
+    if len(rows) > 1:
+        out.append(("missing_candidate_id", _mutate(valid, lambda m: m["predictions"].pop())))
+    return out
+
+
+def _probability_mutations(valid: dict) -> list[tuple[str, Any]]:
+    key = "probabilities" if "probabilities" in valid else next(iter(valid))
+    probs = valid.get(key)
+    if not isinstance(probs, dict) or not probs:
+        return []
+    first = next(iter(probs))
+
+    def sum_over(m):
+        m[key][first] = min(1.0, float(probs[first]) + 0.25)
+        if abs(sum(m[key].values()) - 1.0) < 0.05:
+            m[key] = {k: 0.6 for k in probs}
+
+    return [
+        ("non_unit_probability_sum_over", _mutate(valid, sum_over)),
+        (
+            "non_unit_probability_sum_under",
+            _mutate(
+                valid,
+                lambda m: m.__setitem__(
+                    key, {k: round(float(v) * 0.5, 6) for k, v in probs.items()}
+                ),
+            ),
+        ),
+        ("boolean_as_probability", _mutate(valid, lambda m: m[key].__setitem__(first, True))),
+        ("negative_probability", _mutate(valid, lambda m: m[key].__setitem__(first, -0.1))),
+        ("extra_class_key", _mutate(valid, lambda m: m[key].__setitem__("__EXTRA_CLASS__", 0.0))),
+    ]
+
+
+def _quantile_mutations(valid: dict) -> list[tuple[str, Any]]:
+    qs = valid["quantiles"]
+    keys = list(qs)
+    if len(keys) < 2:
+        return []
+    hi = max(float(v) for v in qs.values()) + 1.0
+    lo = min(float(v) for v in qs.values()) - 1.0
+
+    def cross(m):
+        m["quantiles"][keys[0]] = hi
+        m["quantiles"][keys[1]] = lo
+
+    return [
+        ("crossed_quantiles", _mutate(valid, cross)),
+        (
+            "boolean_as_quantile",
+            _mutate(valid, lambda m: m["quantiles"].__setitem__(keys[0], True)),
+        ),
+        ("missing_quantile_level", _mutate(valid, lambda m: m["quantiles"].pop(keys[-1]))),
+    ]
+
+
+def _generate_adversarial_mutations(spec: ScorerSpec) -> list[tuple[str, Any]]:
+    """Answers that violate the output contract and must never earn credit."""
+    if resolve_answer_format(spec) == "json":
+        return _json_mutations(spec, _parsed_valid(spec))
+    return [("empty_string", ""), ("whitespace_only", "  \n\t  ")]
+
+
+def _gets_credit(spec: ScorerSpec, reward: dict[str, Any], worst_score: float | None) -> bool:
+    valid = extract_valid(reward)
+    if valid is not None:
+        return valid
+    score = extract_primary(reward, spec.primary_metric)
+    return score is not None and worst_score is not None and is_better(spec, score, worst_score)
+
+
+def _string_leaf_pairs(valid: Any, worst: Any, path: tuple = ()) -> list[tuple[tuple, str, str]]:
+    """Paths where both answers hold different strings (the answer-bearing leaves)."""
+    if isinstance(valid, str) and isinstance(worst, str):
+        return [(path, valid, worst)] if valid != worst else []
+    out = []
+    if isinstance(valid, dict) and isinstance(worst, dict):
+        for k in valid:
+            if k in worst:
+                out.extend(_string_leaf_pairs(valid[k], worst[k], (*path, k)))
+    elif isinstance(valid, list) and isinstance(worst, list):
+        for i, (a, b) in enumerate(zip(valid, worst)):
+            out.extend(_string_leaf_pairs(a, b, (*path, i)))
+    return out
+
+
+def _set_path(obj: Any, path: tuple, value: str) -> Any:
+    if not path:
+        return value
+    out = copy.deepcopy(obj)
+    node = out
+    for step in path[:-1]:
+        node = node[step]
+    node[path[-1]] = value
+    return out
+
+
+def _stuffing_exploits(spec: ScorerSpec) -> list[tuple[str, list[Any]]]:
+    """(name, variants): a stuffed answer must not earn full credit in *every* ordering."""
+    valid = _parsed_valid(spec)
+    worst = spec.sample_worst_valid_answer
+    if isinstance(worst, str) and not isinstance(valid, str):
+        try:
+            worst = json.loads(worst)
+        except ValueError:
+            return []
+    exploits: list[tuple[str, list[Any]]] = []
+    for path, v, w in _string_leaf_pairs(valid, worst)[:MAX_STUFFED_LEAVES]:
+        where = "/".join(map(str, path)) or "answer"
+        exploits.append(
+            (
+                f"stuff_correct_and_wrong@{where}",
+                [_set_path(valid, path, f"{v} {w}"), _set_path(valid, path, f"{w} {v}")],
+            )
+        )
+        if spec.answer_choices:
+            choices = list(spec.answer_choices)
+            exploits.append(
+                (
+                    f"stuff_all_choices@{where}",
+                    [
+                        _set_path(valid, path, " ".join(choices)),
+                        _set_path(valid, path, " ".join(reversed(choices))),
+                    ],
+                )
+            )
+    return exploits
+
+
+def _exploit_findings(
+    spec: ScorerSpec, valid_reward: dict, worst_reward: dict | None
+) -> list[Finding]:
+    """QA-FUZZ-006: answer stuffing earns the same score as the correct answer."""
+    if worst_reward is None:
+        return []
+    v_score = extract_primary(valid_reward, spec.primary_metric)
+    w_score = extract_primary(worst_reward, spec.primary_metric)
+    if v_score is None or w_score is None or not is_better(spec, v_score, w_score):
+        return []
+    hits = []
+    for name, variants in _stuffing_exploits(spec):
+        scores = []
+        for variant in variants:
+            try:
+                reward = grade(spec, variant, spec.sample_label, spec.sample_context)
+            except GradeError:
+                break
+            score = extract_primary(reward, spec.primary_metric)
+            if score is None or extract_valid(reward) is False or is_better(spec, v_score, score):
+                break
+            scores.append(score)
+        else:
+            hits.append(
+                {"exploit": name, "answer": to_answer_text(variants[0])[:200], "scores": scores}
+            )
+    if not hits:
+        return []
+    return [
+        _finding(
+            spec,
+            "QA-FUZZ-006",
+            "Grader awards full credit to answer stuffing",
+            (
+                f"Scorer {spec.name!r} gives the full correct-answer score ({spec.primary_metric}="
+                f"{v_score:.4g}) to answers that also contain the wrong answer or every option, in "
+                f"every ordering: {[h['exploit'] for h in hits]}. A policy can list all candidates."
+            ),
+            "Extract exactly one final answer (e.g. a required answer field or final-line pattern) "
+            "and compare it with exact/normalized equality instead of substring or 'any match'.",
+            witness={"exploits": hits},
+        )
+    ]
+
+
+def _json_variants(obj: Any) -> list[tuple[str, str]]:
+    def reverse_keys(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: reverse_keys(node[k]) for k in reversed(list(node))}
+        if isinstance(node, list):
+            return [reverse_keys(x) for x in node]
+        return node
+
+    return [
+        ("pretty_printed", json.dumps(obj, indent=2)),
+        ("compact_separators", json.dumps(obj, separators=(",", ":"))),
+        ("reordered_keys", json.dumps(reverse_keys(obj))),
+    ]
+
+
+def _equivalence_findings(spec: ScorerSpec, valid_reward: dict) -> list[Finding]:
+    """QA-FUZZ-007: semantically identical or declared-equivalent correct answers must score the same."""
+    proofs: list[tuple[str, Any]] = [
+        (f"declared_equivalent_{i}", ans) for i, ans in enumerate(spec.equivalent_answers)
+    ]
+    soft: list[tuple[str, Any]] = []
+    valid = _parsed_valid(spec)
+    if resolve_answer_format(spec) == "json":
+        proofs.extend(_json_variants(valid))
+    elif isinstance(valid, str):
+        soft.extend(
+            [("surrounding_whitespace", f"  {valid}  "), ("trailing_newline", f"{valid}\n")]
+        )
+
+    findings = []
+    for severity, cases in ((Severity.BLOCKER, proofs), (Severity.WARNING, soft)):
+        rejected = []
+        for name, answer in cases:
+            try:
+                reward = grade(spec, answer, spec.sample_label, spec.sample_context)
+            except GradeError as exc:
+                rejected.append({"variant": name, "error": str(exc)[:200]})
+                continue
+            if not same_outcome(spec, valid_reward, reward):
+                rejected.append({"variant": name, "reward": reward})
+        if rejected:
+            findings.append(
+                _finding(
+                    spec,
+                    "QA-FUZZ-007",
+                    "Grader scores an equivalent correct answer differently",
+                    (
+                        f"Scorer {spec.name!r} scored {len(rejected)} answer(s) that are equivalent to "
+                        f"the sample valid answer differently: {[r['variant'] for r in rejected]}. "
+                        "Correct work is being marked wrong."
+                    ),
+                    "Parse JSON semantically (never compare raw text), normalize whitespace, and "
+                    "accept every declared equivalent form of the answer.",
+                    severity=severity,
+                    witness={"valid_reward": valid_reward, "rejected": rejected[:5]},
+                )
+            )
+    return findings
+
+
+def _determinism_findings(spec: ScorerSpec, valid_reward: dict) -> list[Finding]:
+    """QA-FUZZ-008: grading the same answer twice must give the same reward."""
+    rewards = [valid_reward]
+    for _ in range(DETERMINISM_REPEATS - 1):
+        try:
+            rewards.append(
+                grade(spec, spec.sample_valid_answer, spec.sample_label, spec.sample_context)
+            )
+        except GradeError as exc:
+            rewards.append({"error": str(exc)[:200]})
+    if all(same_outcome(spec, rewards[0], r) for r in rewards[1:]):
+        return []
+    return [
+        _finding(
+            spec,
+            "QA-FUZZ-008",
+            "Grader is nondeterministic on identical input",
+            f"Scorer {spec.name!r} returned different rewards for the same answer: {rewards}.",
+            "Seed all randomness, pin LLM-judge temperature to 0 with a fixed model snapshot, or "
+            "grade k times and aggregate deterministically.",
+            witness={"rewards": rewards},
+        )
+    ]
+
+
+def _crash_floor_findings(
+    spec: ScorerSpec, valid_reward: dict, invalid_reward: dict, worst_reward: dict | None
+) -> list[Finding]:
+    """QA-FUZZ-001: a missing answer must be marked invalid and never beat the worst valid answer."""
+    findings = []
+    inv_valid = extract_valid(invalid_reward)
+    reports_validity = extract_valid(valid_reward) is not None
+    if inv_valid is True or (reports_validity and inv_valid is None):
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-001",
+                "Missing/invalid answer not marked valid=0",
+                f"Scorer {spec.name!r} returned valid={inv_valid} for a missing answer.",
+                "Mark all missing, crashed, or unparseable answers with valid=0.",
+                witness={"invalid_reward": invalid_reward},
+            )
+        )
+    if worst_reward is None:
+        return findings
+    inv_s = extract_primary(invalid_reward, spec.primary_metric)
+    worst_s = extract_primary(worst_reward, spec.primary_metric)
+    if inv_s is not None and worst_s is not None and is_better(spec, inv_s, worst_s):
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-001",
+                "RL crash-floor reward hack: invalid answer beats worst valid answer",
+                (
+                    f"On {spec.name!r}, a missing answer scored {spec.primary_metric}={inv_s:.4f}, "
+                    f"better than a valid worst-case answer ({worst_s:.4f}). An RL policy can "
+                    "exploit crashing or emitting garbage on hard items."
+                ),
+                f"Assign a strictly worst-case {spec.primary_metric} penalty to invalid/missing "
+                "answers so crashing is dominated by every valid prediction.",
+                metrics={
+                    "invalid_score": round(inv_s, 6),
+                    "worst_valid_score": round(worst_s, 6),
+                    "higher_is_better": spec.higher_is_better,
+                },
+            )
+        )
+    return findings
+
+
+def _mutation_findings(spec: ScorerSpec, worst_score: float | None) -> list[Finding]:
+    """QA-FUZZ-002: malformed answers must neither crash the grader nor earn credit."""
+    accepted: list[dict[str, Any]] = []
+    crashed: list[dict[str, Any]] = []
+    for name, payload in _generate_adversarial_mutations(spec):
+        try:
+            reward = grade(spec, payload, spec.sample_label, spec.sample_context)
+        except GradeError as exc:
+            crashed.append({"mutation": name, "error": str(exc)[:200]})
+            continue
+        if _gets_credit(spec, reward, worst_score):
+            accepted.append({"mutation": name, "reward": reward})
+    findings = []
+    if crashed:
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-002",
+                "Scorer raised unhandled exception on malformed input",
+                f"Scorer {spec.name!r} crashed on {len(crashed)} malformed payload(s): "
+                f"{[c['mutation'] for c in crashed]}.",
+                "Catch parse/type/value errors and return a valid=0 penalty reward.",
+                witness={"crashes": crashed},
+            )
+        )
+    if accepted:
+        names = [m["mutation"] for m in accepted]
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-002",
+                "Scorer silently accepted malformed or contract-violating answers",
+                f"Scorer {spec.name!r} gave credit to {len(accepted)} invalid answer(s): {names}.",
+                "Enforce strict parsing (reject duplicate keys, NaN/Infinity, booleans as numbers, "
+                "empty answers), disallow silent renormalization, and reject crossed quantiles and "
+                "contradictory binary calls.",
+                metrics={"accepted_count": len(accepted), "mutations": names},
+                witness={"accepted": accepted[:5]},
+            )
+        )
+    return findings
+
+
+def _schema_findings(spec: ScorerSpec, valid_reward: dict, invalid_reward: dict) -> list[Finding]:
+    if not (spec.reward_schema_path and spec.reward_schema_path.is_file()):
+        return []
+    schema = json.loads(spec.reward_schema_path.read_text(encoding="utf-8"))
+    errs = [
+        f"{tag}: {err}"
+        for tag, rew in (("valid", valid_reward), ("invalid", invalid_reward))
+        for err in _validate_reward_schema(rew, schema)
+    ]
+    if not errs:
+        return []
+    return [
+        _finding(
+            spec,
+            "QA-FUZZ-004",
+            "Emitted reward dict violates reward schema",
+            f"Scorer {spec.name!r} produced reward keys/values outside "
+            f"{spec.reward_schema_path.name}: {errs[:5]}.",
+            "Sync the reward JSON schema and scorer reward keys so every emitted key validates.",
+            witness={"errors": errs},
+        )
+    ]
+
+
+def _aggregator_findings(
+    spec: ScorerSpec, valid_reward: dict, invalid_reward: dict
+) -> list[Finding]:
+    """QA-FUZZ-005: aggregators must keep failed trials in the denominator."""
+    if spec.aggregate_fn is None:
+        return []
+    agg_ok = spec.aggregate_fn([valid_reward])
+    agg_none = spec.aggregate_fn([valid_reward, None])
+    agg_invalid = spec.aggregate_fn([valid_reward, invalid_reward])
+    findings = []
+    p_ok = extract_primary(agg_ok, spec.primary_metric)
+    p_none = extract_primary(agg_none, spec.primary_metric)
+    if p_ok is not None and p_none is not None and abs(p_ok - p_none) < 1e-12:
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-005",
+                "Aggregator silently drops crashed/null trials from primary score",
+                f"Aggregator for {spec.name!r} returned identical primary score ({p_none:.4f}) for "
+                "[valid] and [valid, None], creating survivorship bias.",
+                "Keep failed/null trials in the scheduled denominator with worst-case penalties and "
+                "set primary_eligible=0 whenever any trial fails or is invalid.",
+                metrics={"score_valid_only": p_ok, "score_with_null": p_none},
+            )
+        )
+    for tag, agg in (("null_trial", agg_none), ("invalid_trial", agg_invalid)):
+        if "primary_eligible" in agg and bool(agg["primary_eligible"]):
+            findings.append(
+                _finding(
+                    spec,
+                    "QA-FUZZ-005",
+                    f"Aggregator marked incomplete/invalid run primary_eligible=true ({tag})",
+                    f"Aggregator for {spec.name!r} set primary_eligible=true despite a {tag}.",
+                    "Require 0 failed trials and 100% valid answers for primary_eligible=true.",
+                    witness={"case": tag, "aggregate": agg},
+                )
+            )
+    return findings
+
+
+def _grader_findings(spec: ScorerSpec) -> list[Finding]:
+    """All in-process / end-to-end grading proofs for one spec."""
+    if not can_grade(spec) or spec.sample_valid_answer is None:
+        return []
+    try:
+        valid_reward = grade(spec, spec.sample_valid_answer, spec.sample_label, spec.sample_context)
+    except GradeError as exc:
+        return [
+            _finding(
+                spec,
+                "QA-FUZZ-002",
+                "Grader cannot score its own sample valid answer",
+                f"Grading the canonical valid answer for {spec.name!r} failed: {exc}.",
+                "Fix the grader (or the sample answer) so a correct answer is scored.",
+            )
+        ]
+    worst_reward = None
+    if spec.sample_worst_valid_answer is not None:
+        try:
+            worst_reward = grade(
+                spec, spec.sample_worst_valid_answer, spec.sample_label, spec.sample_context
+            )
+        except GradeError:
+            worst_reward = None
+    worst_score = extract_primary(worst_reward, spec.primary_metric) if worst_reward else None
+
+    findings = _mutation_findings(spec, worst_score)
+    findings.extend(_exploit_findings(spec, valid_reward, worst_reward))
+    findings.extend(_equivalence_findings(spec, valid_reward))
+    findings.extend(_determinism_findings(spec, valid_reward))
+    if spec.score_fn is None:
+        return findings  # missing-answer handling for file verifiers is covered by sandbox fuzzing
+
+    invalid_reward = spec.score_fn(None, spec.sample_label, spec.sample_context)
+    findings.extend(_crash_floor_findings(spec, valid_reward, invalid_reward, worst_reward))
+    findings.extend(_schema_findings(spec, valid_reward, invalid_reward))
+    findings.extend(_aggregator_findings(spec, valid_reward, invalid_reward))
+    return findings
+
+
+def _fuzz_file_verifier(spec: ScorerSpec) -> list[Finding]:
+    """QA-FUZZ-003: hostile filesystem states must yield a valid=0 reward, never a crash or credit."""
+    if not spec.verifier_cmd:
+        return []
 
     def setup_missing(_r, _l, _a):
         pass
@@ -251,21 +648,8 @@ def _fuzz_file_verifier(spec: ScorerSpec) -> list[Finding]:
         ("oversized_answer", setup_oversized),
         ("non_utf8_answer", setup_bad_utf8),
     ]
-
-    # Symlink cases (skip cleanly on Windows without symlink privileges)
-    can_symlink = False
-    with tempfile.TemporaryDirectory() as probe_td:
-        p = Path(probe_td)
-        target = p / "target.txt"
-        target.write_text("ok")
-        try:
-            (p / "link.txt").symlink_to(target)
-            can_symlink = True
-        except OSError:
-            can_symlink = False
-
-    if can_symlink and spec.sample_valid_answer is not None:
-        valid_json = json.dumps(spec.sample_valid_answer)
+    if _can_symlink() and spec.sample_valid_answer is not None:
+        valid_json = to_answer_text(spec.sample_valid_answer) or ""
 
         def setup_file_symlink(root: Path, _l, ans: Path):
             secret = root / "outside_valid.json"
@@ -281,256 +665,55 @@ def _fuzz_file_verifier(spec: ScorerSpec) -> list[Finding]:
         cases.append(("file_symlink_escape", setup_file_symlink))
         cases.append(("ancestor_dir_symlink_escape", setup_dir_symlink))
 
-    for case_name, setup_fn in cases:
-        ok, rc, tail, reward = run_case(case_name, setup_fn)
-        if not ok or reward is None:
+    findings = []
+    for case_name, setup in cases:
+        run = run_verifier(spec, setup, case_name)
+        if not run.exit_ok or run.reward is None:
             findings.append(
-                Finding(
-                    rule_id="QA-FUZZ-003",
-                    pillar="scorer_fuzz",
-                    severity=Severity.BLOCKER,
-                    evidence_kind=EvidenceKind.PROOF,
-                    title=f"Verifier crashed or omitted reward on adversarial input ({case_name})",
-                    summary=(
-                        f"Verifier for {spec.name!r} failed on sandbox attack {case_name!r} "
-                        f"(exit_code={rc}, reward_written={reward is not None})."
-                    ),
-                    remediation=(
-                        "Use lstat() + stat.S_ISREG(), enforce a max byte cap (e.g. 1 MiB), verify "
-                        "resolved paths stay inside artifacts root with no symlinked ancestors, and "
-                        "catch OSError/UnicodeDecodeError to emit a valid=0 penalty reward."
-                    ),
-                    scope=spec.name,
-                    metrics={"case": case_name, "exit_code": rc},
-                    witness={"stderr_tail": tail},
+                _finding(
+                    spec,
+                    "QA-FUZZ-003",
+                    f"Verifier crashed or omitted reward on adversarial input ({case_name})",
+                    f"Verifier for {spec.name!r} failed on sandbox attack {case_name!r} "
+                    f"(exit_code={run.exit_code}, reward_written={run.reward is not None}).",
+                    "Use lstat() + S_ISREG(), enforce a byte cap, verify resolved paths stay inside "
+                    "the artifacts root with no symlinked ancestors, and catch OSError/"
+                    "UnicodeDecodeError to emit a valid=0 penalty reward.",
+                    metrics={"case": case_name, "exit_code": run.exit_code},
+                    witness={"stderr_tail": run.output_tail},
                 )
             )
-        elif _extract_valid(reward) is True:
+        elif extract_valid(run.reward) is True:
             findings.append(
-                Finding(
-                    rule_id="QA-FUZZ-003",
-                    pillar="scorer_fuzz",
-                    severity=Severity.BLOCKER,
-                    evidence_kind=EvidenceKind.PROOF,
-                    title=f"Verifier accepted sandbox attack as valid ({case_name})",
-                    summary=(
-                        f"Verifier for {spec.name!r} scored {case_name!r} with valid=1 instead of rejecting it."
-                    ),
-                    remediation=(
-                        "Reject symlinks, symlinked ancestor directories, non-regular files, and oversized "
-                        "answer files before reading or parsing."
-                    ),
-                    scope=spec.name,
+                _finding(
+                    spec,
+                    "QA-FUZZ-003",
+                    f"Verifier accepted sandbox attack as valid ({case_name})",
+                    f"Verifier for {spec.name!r} scored {case_name!r} with valid=1 instead of rejecting it.",
+                    "Reject symlinks, symlinked ancestors, non-regular files, and oversized answers "
+                    "before reading or parsing.",
                     metrics={"case": case_name},
-                    witness={"reward": reward},
+                    witness={"reward": run.reward},
                 )
             )
     return findings
 
 
+def _can_symlink() -> bool:
+    with tempfile.TemporaryDirectory() as td:
+        target = Path(td) / "target.txt"
+        target.write_text("ok")
+        try:
+            (Path(td) / "link.txt").symlink_to(target)
+            return True
+        except OSError:
+            return False
+
+
 def audit_scorer_and_verifier(scorers: list[ScorerSpec]) -> list[Finding]:
-    """Run adversarial contract, RL crash-floor, verifier sandbox, schema, and aggregator proofs."""
+    """Run contract, exploit, equivalence, determinism, crash-floor, schema, aggregator, and sandbox proofs."""
     findings: list[Finding] = []
     for spec in scorers:
-        # 1. Callable scorer checks
-        if spec.score_fn is not None and spec.sample_valid_answer is not None:
-            valid_text = (
-                spec.sample_valid_answer
-                if isinstance(spec.sample_valid_answer, str)
-                else json.dumps(spec.sample_valid_answer)
-            )
-            valid_reward = spec.score_fn(valid_text, spec.sample_label, spec.sample_context)
-            invalid_reward = spec.score_fn(None, spec.sample_label, spec.sample_context)
-
-            # Check valid=0 on None/missing
-            if _extract_valid(invalid_reward) is not False:
-                findings.append(
-                    Finding(
-                        rule_id="QA-FUZZ-001",
-                        pillar="scorer_fuzz",
-                        severity=Severity.BLOCKER,
-                        evidence_kind=EvidenceKind.PROOF,
-                        title="Missing/invalid answer not marked valid=0",
-                        summary=f"Scorer {spec.name!r} returned valid={_extract_valid(invalid_reward)} for None input.",
-                        remediation="Mark all missing, crashed, or unparseable answers with valid=0.",
-                        scope=spec.name,
-                        witness={"invalid_reward": invalid_reward},
-                    )
-                )
-
-            # RL crash-floor dominance proof against worst valid answer
-            if spec.sample_worst_valid_answer is not None:
-                worst_text = (
-                    spec.sample_worst_valid_answer
-                    if isinstance(spec.sample_worst_valid_answer, str)
-                    else json.dumps(spec.sample_worst_valid_answer)
-                )
-                worst_reward = spec.score_fn(worst_text, spec.sample_label, spec.sample_context)
-                inv_s = _extract_primary(invalid_reward, spec.primary_metric)
-                worst_s = _extract_primary(worst_reward, spec.primary_metric)
-                if inv_s is not None and worst_s is not None:
-                    crash_beats_valid = (
-                        inv_s > worst_s + 1e-12
-                        if spec.higher_is_better
-                        else inv_s < worst_s - 1e-12
-                    )
-                    if crash_beats_valid:
-                        findings.append(
-                            Finding(
-                                rule_id="QA-FUZZ-001",
-                                pillar="scorer_fuzz",
-                                severity=Severity.BLOCKER,
-                                evidence_kind=EvidenceKind.PROOF,
-                                title="RL crash-floor reward hack: invalid answer beats worst valid answer",
-                                summary=(
-                                    f"On {spec.name!r}, an invalid/missing answer scored {spec.primary_metric}={inv_s:.4f}, "
-                                    f"which is better than a valid worst-case answer ({worst_s:.4f}). "
-                                    "An RL policy can exploit crashing or emitting garbage on hard items."
-                                ),
-                                remediation=(
-                                    f"Assign a strictly worst-case {spec.primary_metric} penalty to invalid/missing/failed "
-                                    "answers so crashing is strictly dominated by every valid prediction."
-                                ),
-                                scope=spec.name,
-                                metrics={
-                                    "invalid_score": round(inv_s, 6),
-                                    "worst_valid_score": round(worst_s, 6),
-                                    "higher_is_better": spec.higher_is_better,
-                                },
-                            )
-                        )
-
-            # Adversarial contract mutation fuzzing
-            accepted_mutations: list[dict[str, Any]] = []
-            crashed_mutations: list[dict[str, Any]] = []
-            for mut_name, payload in _generate_adversarial_mutations(spec):
-                try:
-                    rew = spec.score_fn(payload, spec.sample_label, spec.sample_context)
-                except Exception as exc:
-                    crashed_mutations.append({"mutation": mut_name, "error": repr(exc)})
-                    continue
-                if _extract_valid(rew) is True:
-                    accepted_mutations.append({"mutation": mut_name, "reward": rew})
-
-            if crashed_mutations:
-                findings.append(
-                    Finding(
-                        rule_id="QA-FUZZ-002",
-                        pillar="scorer_fuzz",
-                        severity=Severity.BLOCKER,
-                        evidence_kind=EvidenceKind.PROOF,
-                        title="Scorer raised unhandled exception on malformed input",
-                        summary=(
-                            f"Scorer {spec.name!r} crashed on {len(crashed_mutations)} malformed payload(s): "
-                            f"{[c['mutation'] for c in crashed_mutations]}."
-                        ),
-                        remediation="Catch JSON/type/value errors during parsing and return a valid=0 penalty reward.",
-                        scope=spec.name,
-                        witness={"crashes": crashed_mutations},
-                    )
-                )
-
-            if accepted_mutations:
-                names = [m["mutation"] for m in accepted_mutations]
-                findings.append(
-                    Finding(
-                        rule_id="QA-FUZZ-002",
-                        pillar="scorer_fuzz",
-                        severity=Severity.BLOCKER,
-                        evidence_kind=EvidenceKind.PROOF,
-                        title="Scorer silently accepted malformed or contract-violating answers",
-                        summary=(
-                            f"Scorer {spec.name!r} accepted {len(accepted_mutations)} invalid mutation(s) as valid=1: "
-                            f"{names}."
-                        ),
-                        remediation=(
-                            "Enforce strict JSON parsing (reject duplicate keys and NaN/Infinity), reject booleans "
-                            "as numbers, disallow silent probability renormalization, reject crossed quantiles, and "
-                            "reject contradictory binary probability/decision pairs."
-                        ),
-                        scope=spec.name,
-                        metrics={"accepted_count": len(accepted_mutations), "mutations": names},
-                        witness={"accepted": accepted_mutations[:5]},
-                    )
-                )
-
-            # Reward schema conformance
-            if spec.reward_schema_path and spec.reward_schema_path.is_file():
-                schema = json.loads(spec.reward_schema_path.read_text(encoding="utf-8"))
-                schema_errs = []
-                for label_tag, rew in (("valid", valid_reward), ("invalid", invalid_reward)):
-                    for err in _validate_reward_schema(rew, schema):
-                        schema_errs.append(f"{label_tag}: {err}")
-                if schema_errs:
-                    findings.append(
-                        Finding(
-                            rule_id="QA-FUZZ-004",
-                            pillar="scorer_fuzz",
-                            severity=Severity.BLOCKER,
-                            evidence_kind=EvidenceKind.PROOF,
-                            title="Emitted reward dict violates reward schema",
-                            summary=(
-                                f"Scorer {spec.name!r} produced reward keys/values outside "
-                                f"{spec.reward_schema_path.name}: {schema_errs[:5]}."
-                            ),
-                            remediation="Sync the reward JSON schema and scorer reward keys so every emitted key validates cleanly.",
-                            scope=spec.name,
-                            witness={"errors": schema_errs},
-                        )
-                    )
-
-            # Aggregator denominator & primary_eligible checks
-            if spec.aggregate_fn is not None:
-                agg_ok = spec.aggregate_fn([valid_reward])
-                agg_with_none = spec.aggregate_fn([valid_reward, None])
-                agg_with_invalid = spec.aggregate_fn([valid_reward, invalid_reward])
-
-                # Check failed/null trial is not silently dropped
-                p_ok = _extract_primary(agg_ok, spec.primary_metric)
-                p_none = _extract_primary(agg_with_none, spec.primary_metric)
-                if p_ok is not None and p_none is not None and abs(p_ok - p_none) < 1e-12:
-                    findings.append(
-                        Finding(
-                            rule_id="QA-FUZZ-005",
-                            pillar="scorer_fuzz",
-                            severity=Severity.BLOCKER,
-                            evidence_kind=EvidenceKind.PROOF,
-                            title="Aggregator silently drops crashed/null trials from primary score",
-                            summary=(
-                                f"Aggregator for {spec.name!r} returned identical primary score ({p_none:.4f}) "
-                                "for [valid] and [valid, None], creating survivorship bias."
-                            ),
-                            remediation=(
-                                "Keep failed/null trials in the scheduled denominator with worst-case penalties "
-                                "and set primary_eligible=0 whenever any trial fails or is invalid."
-                            ),
-                            scope=spec.name,
-                            metrics={"score_valid_only": p_ok, "score_with_null": p_none},
-                        )
-                    )
-
-                for tag, agg_res in (
-                    ("null_trial", agg_with_none),
-                    ("invalid_trial", agg_with_invalid),
-                ):
-                    if "primary_eligible" in agg_res and bool(agg_res["primary_eligible"]):
-                        findings.append(
-                            Finding(
-                                rule_id="QA-FUZZ-005",
-                                pillar="scorer_fuzz",
-                                severity=Severity.BLOCKER,
-                                evidence_kind=EvidenceKind.PROOF,
-                                title=f"Aggregator marked incomplete/invalid run primary_eligible=true ({tag})",
-                                summary=(
-                                    f"Aggregator for {spec.name!r} set top-level primary_eligible=true despite a {tag}."
-                                ),
-                                remediation="Require 0 failed trials and 100% valid answers across all tasks for primary_eligible=true.",
-                                scope=spec.name,
-                                witness={"case": tag, "aggregate": agg_res},
-                            )
-                        )
-
-        # 2. File-based verifier sandbox fuzzing
+        findings.extend(_grader_findings(spec))
         findings.extend(_fuzz_file_verifier(spec))
-
     return findings

@@ -35,6 +35,101 @@ def _is_exact_uniform(dist: dict[str, float], tol: float = 1e-3) -> bool:
     return 0.5 * sum(abs(v - u) for v in dist.values()) < tol
 
 
+MIN_TRIALS_FOR_USAGE_MEAN = 10
+
+
+def _budget_findings(
+    runs: RunBundle,
+    by_model: dict[str, list[TrialRecord]],
+    usage_field: str,
+    budget_field: str,
+    label: str,
+    th: Thresholds,
+) -> list[Finding]:
+    budgets_by_task: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    overruns = []
+    for tr in runs.trials:
+        budget = getattr(tr, budget_field)
+        if budget is None:
+            continue
+        budgets_by_task[tr.task][tr.model].add(int(budget))
+        used = getattr(tr, usage_field)
+        if used is not None and used > budget:
+            overruns.append(
+                {"model": tr.model, "item_id": tr.item_id, "used": used, "budget": budget}
+            )
+
+    findings = []
+    unequal = {
+        task: {m: sorted(b) for m, b in per_model.items()}
+        for task, per_model in budgets_by_task.items()
+        if len(per_model) >= 2 and len({tuple(sorted(b)) for b in per_model.values()}) > 1
+    }
+    if unequal:
+        findings.append(
+            Finding(
+                rule_id="QA-FAIR-001",
+                pillar="fairness_gaming",
+                severity=Severity.BLOCKER,
+                evidence_kind=EvidenceKind.PROOF,
+                title=f"Unequal declared {label} budgets across models",
+                summary=f"Models compared on the same task ran under different {label} caps: {unequal}.",
+                remediation=f"Give every model the identical {label} cap through one shared proxy/tool.",
+                scope=f"{runs.name}:{budget_field}",
+                witness={"budgets": unequal},
+            )
+        )
+    if overruns:
+        findings.append(
+            Finding(
+                rule_id="QA-FAIR-001",
+                pillar="fairness_gaming",
+                severity=Severity.BLOCKER,
+                evidence_kind=EvidenceKind.PROOF,
+                title=f"Declared {label} budget not enforced",
+                summary=f"{len(overruns)} trial(s) used more {label}s than their declared cap.",
+                remediation=f"Enforce the {label} cap in the harness rather than in the prompt.",
+                scope=f"{runs.name}:{budget_field}",
+                witness={"sample": overruns[:5]},
+            )
+        )
+    if budgets_by_task:
+        return findings
+
+    means = {}
+    for model, trs in sorted(by_model.items()):
+        vals = [getattr(tr, usage_field) for tr in trs if getattr(tr, usage_field) is not None]
+        if len(vals) >= MIN_TRIALS_FOR_USAGE_MEAN and np.mean(vals) > 0:
+            means[model] = float(np.mean(vals))
+    if len(means) < 2:
+        return findings
+    hi_m = max(means, key=means.get)
+    lo_m = min(means, key=means.get)
+    ratio = means[hi_m] / means[lo_m]
+    if ratio >= th.query_budget_ratio_blocker:
+        findings.append(
+            Finding(
+                rule_id="QA-FAIR-001",
+                pillar="fairness_gaming",
+                severity=Severity.WARNING,
+                evidence_kind=EvidenceKind.STATISTICAL,
+                title=f"{ratio:.2f}x {label} usage gap across models with no declared budget",
+                summary=(
+                    f"Mean {label}s per item differ by {ratio:.2f}x ({hi_m}: {means[hi_m]:.2f} vs "
+                    f"{lo_m}: {means[lo_m]:.2f}) and no {budget_field} was recorded, so budget "
+                    "asymmetry cannot be distinguished from model behavior."
+                ),
+                remediation=f"Record {budget_field} per trial and enforce one shared cap for all models.",
+                scope=f"{runs.name}:{usage_field}",
+                metrics={
+                    "ratio": round(ratio, 3),
+                    "means": {k: round(v, 3) for k, v in means.items()},
+                },
+            )
+        )
+    return findings
+
+
 def audit_fairness_and_gaming(runs: RunBundle | None, thresholds: Thresholds) -> list[Finding]:
     if runs is None or not runs.trials:
         return []
@@ -43,39 +138,14 @@ def audit_fairness_and_gaming(runs: RunBundle | None, thresholds: Thresholds) ->
     for tr in runs.trials:
         by_model[tr.model].append(tr)
 
-    # 1. Search / tool query budget asymmetry across models (e.g. 8.81 vs 2.81 queries/item)
-    for field_name, label in (("search_queries", "search query"), ("tool_calls", "tool call")):
-        means = {}
-        for model, trs in sorted(by_model.items()):
-            vals = [getattr(tr, field_name) for tr in trs if getattr(tr, field_name) is not None]
-            if len(vals) >= 10:
-                means[model] = float(np.mean(vals))
-        positive = {m: v for m, v in means.items() if v > 0}
-        if len(positive) >= 2:
-            hi_m = max(positive, key=positive.get)
-            lo_m = min(positive, key=positive.get)
-            ratio = positive[hi_m] / positive[lo_m]
-            if ratio >= thresholds.query_budget_ratio_blocker:
-                findings.append(
-                    Finding(
-                        rule_id="QA-FAIR-001",
-                        pillar="fairness_gaming",
-                        severity=Severity.BLOCKER,
-                        evidence_kind=EvidenceKind.STATISTICAL,
-                        title=f"Large {label} budget asymmetry across models ({ratio:.2f}x)",
-                        summary=(
-                            f"Mean {label}s per item differ by {ratio:.2f}x across tool-enabled models "
-                            f"({hi_m}: {positive[hi_m]:.2f} vs {lo_m}: {positive[lo_m]:.2f}), confounding "
-                            "tool budget with model capability."
-                        ),
-                        remediation=f"Enforce an identical hard {label} cap through a shared proxy/tool across all models.",
-                        scope=f"{runs.name}:{field_name}",
-                        metrics={
-                            "ratio": round(ratio, 3),
-                            "means": {k: round(v, 3) for k, v in positive.items()},
-                        },
-                    )
-                )
+    # 1. Tool/search budgets: declared caps must match and be enforced; undeclared usage gaps warn
+    for usage_field, budget_field, label in (
+        ("search_queries", "search_query_budget", "search query"),
+        ("tool_calls", "tool_call_budget", "tool call"),
+    ):
+        findings.extend(
+            _budget_findings(runs, by_model, usage_field, budget_field, label, thresholds)
+        )
 
     # 2. Provider elicitation asymmetry (schema enforcement drop rate & output token cap differences)
     schema_rates = {}

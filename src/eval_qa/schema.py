@@ -113,6 +113,9 @@ class TrialRecord:
     schema_enforced: bool | None = None
     tool_calls: int | None = None
     search_queries: int | None = None
+    # Declared hard caps enforced by the harness (distinguish budget asymmetry from behavior)
+    tool_call_budget: int | None = None
+    search_query_budget: int | None = None
     retries: int = 0
     truncated: bool = False
     urls: list[str] = field(default_factory=list)
@@ -142,6 +145,13 @@ class ScorerSpec:
     sample_context: dict[str, Any] = field(default_factory=dict)
     reward_schema_path: Path | None = None
     max_answer_bytes: int = 1_048_576
+    # "auto" infers json vs text from sample_valid_answer; structural JSON attacks run only for json
+    answer_format: str = "auto"
+    # Answer options (e.g. MCQ choices) used to build answer-stuffing exploits
+    answer_choices: tuple[str, ...] | None = None
+    # Other correct answers for sample_label; each must score exactly like sample_valid_answer
+    equivalent_answers: list[Any] = field(default_factory=list)
+    score_tolerance: float = 1e-9
     # Optional aggregator callable: (reward_rows_with_none) -> dict[str, Any]
     aggregate_fn: Callable[[list[dict[str, Any] | None]], dict[str, Any]] | None = None
 
