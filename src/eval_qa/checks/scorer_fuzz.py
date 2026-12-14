@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from eval_qa.checks.grader_manipulation import manipulation_findings
 from eval_qa.grading import (
     GradeError,
     can_grade,
@@ -682,6 +683,7 @@ def _grader_findings(spec: ScorerSpec) -> list[Finding]:
     findings.extend(_exploit_findings(spec, valid_reward, worst_reward))
     findings.extend(_equivalence_findings(spec, valid_reward))
     findings.extend(_determinism_findings(spec, valid_reward))
+    findings.extend(manipulation_findings(spec))
     if spec.score_fn is None:
         return findings  # missing-answer handling for file verifiers is covered by sandbox fuzzing
 
