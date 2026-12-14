@@ -1,0 +1,98 @@
+"""Configuration loader for `evalqa.toml` (thresholds, adapters, and signed waivers)."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from eval_qa.schema import Waiver
+
+
+@dataclass
+class Thresholds:
+    """Calibrated defaults chosen to suppress random-noise false positives while catching real defects."""
+
+    # Pillar 2: Shortcuts & selection bias
+    shortcut_min_auroc_gain: float = 0.05
+    shortcut_min_logloss_gain: float = 0.03
+    shortcut_min_acc_gain: float = 0.08
+    spikiness_mean_max_prob: float = 0.90
+    spikiness_one_hot_fraction: float = 0.80
+
+    # Pillar 3: Splits & leakage
+    pseudorep_min_unique_ratio: float = 0.90
+
+    # Pillar 4: Cohorts & ceilings
+    recompute_tolerance: float = 1e-6
+    ceiling_exceed_rate_blocker: float = 0.05
+
+    # Pillar 5: Fairness & gaming
+    query_budget_ratio_blocker: float = 1.5
+    opaque_url_fraction_warning: float = 0.20
+    uniform_punt_rate_warning: float = 0.15
+    rescaled_rate_warning: float = 0.05
+    sharpening_gain_blocker: float = 0.01
+
+    # Pillar 6: Stats & provenance
+    significance_alpha: float = 0.05
+    headroom_weight_ratio_blocker: float = 2.5
+    sparse_weight_ratio_blocker: float = 5.0
+    bootstrap_resamples: int = 2000
+    bootstrap_seed: int = 0
+
+
+@dataclass
+class AuditConfig:
+    target: str = "benchmark"
+    adapter: str = "generic"
+    adapter_options: dict[str, Any] = field(default_factory=dict)
+    pillars: tuple[str, ...] = (
+        "scorer_fuzz",
+        "shortcuts",
+        "splits_leakage",
+        "cohorts_ceilings",
+        "fairness_gaming",
+        "stats_provenance",
+    )
+    fail_on_warning: bool = False
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    waivers: list[Waiver] = field(default_factory=list)
+    base_dir: Path = field(default_factory=Path.cwd)
+
+
+def load_config(path: Path) -> AuditConfig:
+    path = Path(path).resolve()
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    th_raw = raw.get("thresholds", {})
+    valid_th = set(Thresholds.__dataclass_fields__)
+    unknown_th = set(th_raw) - valid_th
+    if unknown_th:
+        raise ValueError(f"Unknown threshold keys in {path}: {sorted(unknown_th)}")
+    thresholds = Thresholds(**th_raw)
+
+    waivers: list[Waiver] = []
+    for idx, w in enumerate(raw.get("waivers", [])):
+        if not w.get("rule_id") or not str(w.get("reason", "")).strip():
+            raise ValueError(f"Waiver #{idx + 1} in {path} requires non-empty rule_id and reason")
+        waivers.append(
+            Waiver(
+                rule_id=str(w["rule_id"]),
+                scope=str(w.get("scope", "*")),
+                reason=str(w["reason"]).strip(),
+                owner=str(w.get("owner", "")).strip(),
+            )
+        )
+
+    pillars = tuple(raw.get("pillars", AuditConfig.pillars))
+    return AuditConfig(
+        target=str(raw.get("target", path.parent.name)),
+        adapter=str(raw.get("adapter", "generic")),
+        adapter_options=dict(raw.get("options", {})),
+        pillars=pillars,
+        fail_on_warning=bool(raw.get("fail_on_warning", False)),
+        thresholds=thresholds,
+        waivers=waivers,
+        base_dir=path.parent,
+    )
