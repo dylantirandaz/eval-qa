@@ -8,6 +8,7 @@ held-out score into a memorization score.
 
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 from collections import defaultdict
@@ -34,14 +35,56 @@ MINHASH_SEED = 0
 SIGNATURE_SLACK = 0.15
 PAIR_CHUNK = 50_000  # ~25 MB of signatures per side per chunk
 
-_PUNCT = re.compile(r"[^\w\s]")
+# Only punctuation that never changes meaning is dropped. Operators, signs, brackets and
+# non-Latin letters stay: "sqrt(2)+sqrt(3)" vs "sqrt(2)*sqrt(3)", "-1" vs "1", "J << a" vs
+# "J >> a" and "nα" vs "nβ" are different items or options.
+# "." and "," are kept between digits (3.5 is not 35)
+_SOFT_PUNCT = re.compile("(?<!\\d)[.,](?!\\d)|[;:!?'\"`‘’“”]")
+_DASHES = str.maketrans({"−": "-", "–": "-", "—": "-", "‐": "-", "‑": "-"})
 _SPACE = re.compile(r"\s+")
+_SPACE_AROUND_SYMBOL = re.compile(r"\s*([^\w\s])\s*")
+MAX_TYPO_EDITS = 2
+SHORT_WORD = 5
+MIN_TYPO_WORD = 3  # one- and two-letter words are usually symbols (f vs g), not misspellings
 
 
 def normalize_text(text: str) -> str:
-    """Case-, accent-, punctuation- and whitespace-insensitive form used for duplicate matching."""
-    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
-    return _SPACE.sub(" ", _PUNCT.sub(" ", folded)).strip()
+    """Case-, accent-, spacing- and soft-punctuation-insensitive form used for matching."""
+    decomposed = unicodedata.normalize("NFKD", text.translate(_DASHES))
+    unaccented = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    stripped = _SOFT_PUNCT.sub(" ", unaccented.casefold())
+    return _SPACE_AROUND_SYMBOL.sub(r"\1", _SPACE.sub(" ", stripped)).strip()
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _is_typo(a: str, b: str) -> bool:
+    if not (a.isalpha() and b.isalpha()) or min(len(a), len(b)) < MIN_TYPO_WORD:
+        return False
+    allowed = 1 if min(len(a), len(b)) <= SHORT_WORD else MAX_TYPO_EDITS
+    return _edit_distance(a, b) <= allowed
+
+
+def surface_variants(text_a: str, text_b: str) -> bool:
+    """True when two normalized texts differ only by typos: no changed number, symbol or word.
+    Minimal pairs (n=6 vs n=10, fixed vs random effects, << vs >>) are not surface variants."""
+    a, b = text_a.split(), text_b.split()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag != "replace" or i2 - i1 != j2 - j1:
+            return False
+        if not all(_is_typo(x, y) for x, y in zip(a[i1:i2], b[j1:j2])):
+            return False
+    return True
 
 
 def _item_text(item: ItemRecord) -> str:
@@ -222,7 +265,8 @@ def _near_duplicate_findings(dataset: DatasetBundle, th: Thresholds) -> list[Fin
         pair = {"item_ids": [a, b], "jaccard": round(similarity, 3)}
         if ia.split != ib.split:
             cross_split.append({**pair, "splits": [ia.split, ib.split]})
-        if ia.label is not None and _label_key(ia.label) != _label_key(ib.label):
+        labels_differ = ia.label is not None and _label_key(ia.label) != _label_key(ib.label)
+        if labels_differ and surface_variants(texts[a], texts[b]):
             conflicting.append({**pair, "labels": [ia.label, ib.label]})
     findings = []
     if cross_split:
@@ -233,10 +277,9 @@ def _near_duplicate_findings(dataset: DatasetBundle, th: Thresholds) -> list[Fin
                 "QA-DATA-004",
                 Severity.WARNING,
                 f"{len(conflicting)} near-duplicate item pair(s) with different gold labels",
-                "Items that are almost word-for-word identical have different gold answers. "
-                "Either a small wording change legitimately flips the answer (keep, but confirm) "
-                "or one label is wrong.",
-                "Review each pair; fix wrong labels and document intentional minimal pairs.",
+                "Items that differ only by typos or formatting (no changed number, symbol or "
+                "word) have different gold answers, so at least one label is likely wrong.",
+                "Review each pair and fix the wrong label, or merge the duplicates.",
                 scope=dataset.name,
                 evidence_kind=EvidenceKind.HEURISTIC,
                 metrics={"pairs": len(conflicting)},

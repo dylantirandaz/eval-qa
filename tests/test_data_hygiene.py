@@ -98,3 +98,36 @@ def test_scales_to_benchmark_size():
     start = time.perf_counter()
     assert _rules(items) == {}
     assert time.perf_counter() - start < 30
+
+
+# Real MMLU items that the first normalizer wrongly flagged as duplicates or broken.
+MMLU_MINIMAL_PAIRS = [
+    ("Find the degree for the given field extension Q(sqrt(2) + sqrt(3)) over Q.", "4"),
+    ("Find the degree for the given field extension Q(sqrt(2)*sqrt(3)) over Q.", "2"),
+    ("How many lines appear in the EPR spectrum of the diradical with J << a?", "9 lines"),
+    ("How many lines appear in the EPR spectrum of the diradical with J >> a?", "7 lines"),
+    ("Find the maximum possible order for an element of S_n for n = 6.", "6"),
+    ("Find the maximum possible order for an element of S_n for n = 10.", "30"),
+    ("Let g(f(a)) = a for all a. Statement 1 | The function f must be injective.", "True"),
+    ("Let g(f(a)) = a for all a. Statement 1 | The function g must be injective.", "False"),
+]
+
+
+def test_minimal_pairs_from_mmlu_are_not_duplicates():
+    items = [_item(f"m{i}", p, label, classes=None, choices=None)
+             for i, (p, label) in enumerate(MMLU_MINIMAL_PAIRS)]  # fmt: skip
+    assert audit_data_hygiene(DatasetBundle("mmlu", items), TH) == []
+
+
+def test_options_differing_by_sign_or_symbol_are_distinct():
+    for choices in (("1", "-1", "i", "-i"), ("(x + 4)(x − 2)", "(x − 4)(x − 2)", "a", "b"),
+                    ("nα = nβ", "nα = nα", "x", "y"), ("3.5", "35", "0.35", "350")):  # fmt: skip
+        item = _item("q", "Which option is correct here, given the setup above?", choices=choices)
+        assert audit_data_hygiene(DatasetBundle("d", [item]), TH) == []
+
+
+def test_typo_variant_with_different_label_is_flagged():
+    a = _item("a", "Which of the following is the capital city of Australia today?", "A")
+    b = _item("b", "Which of the follwing is the capital city of Australia today?", "B")
+    rules = {f.rule_id for f in audit_data_hygiene(DatasetBundle("d", [a, b]), TH)}
+    assert "QA-DATA-004" in rules

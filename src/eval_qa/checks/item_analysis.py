@@ -61,10 +61,11 @@ def _accuracy(table: dict[str, dict[str, list[TrialRecord]]]) -> dict[str, dict[
     return acc
 
 
-def _strong_models(acc: dict[str, dict[str, float]]) -> set[str]:
-    overall = {m: float(np.mean(list(v.values()))) for m, v in acc.items()}
-    median = float(np.median(list(overall.values())))
-    return {m for m, a in overall.items() if a >= median}
+def _strong_models(acc: dict[str, dict[str, float]], limit: int) -> set[str]:
+    """The best models by accuracy: at most `limit`, and never the weaker half. Agreement among
+    the strongest few separates label errors best (MMLU-Redux: AUROC 0.84 at top 10)."""
+    ranked = sorted(acc, key=lambda m: (-float(np.mean(list(acc[m].values()))), m))
+    return set(ranked[: min(limit, math.ceil(len(ranked) / 2))])
 
 
 def _modal_answer(trials: list[TrialRecord]) -> tuple[str, bool] | None:
@@ -95,7 +96,7 @@ def _consensus_suspect(by_model: dict[str, list[TrialRecord]], strong: set[str],
 
 def _consensus_findings(dataset: DatasetBundle, runs: RunBundle, th: Thresholds) -> list[Finding]:
     table = _outcomes(runs)
-    strong = _strong_models(_accuracy(table))
+    strong = _strong_models(_accuracy(table), th.consensus_strong_models)
     gold = {it.item_id: it.label for it in dataset.items if it.label is not None}
     suspects = []
     for item_id, by_model in sorted(table.items()):
@@ -111,15 +112,15 @@ def _consensus_findings(dataset: DatasetBundle, runs: RunBundle, th: Thresholds)
             severity=Severity.WARNING,
             evidence_kind=EvidenceKind.HEURISTIC,
             title=f"{len(suspects)} item(s) where strong models agree on a non-gold answer",
-            summary="On these items, at least "
-            f"{th.consensus_min_models} above-median models (and {100 * th.consensus_min_share:.0f}% "
-            "of those answering) give the same answer, which differs from the gold label. "
-            "Likely wrong gold labels; adversarial items targeting a shared misconception also "
-            "match, so each needs adjudication.",
+            summary=f"On these items, at least {th.consensus_min_models} of the strongest "
+            f"{len(strong)} models (and {100 * th.consensus_min_share:.0f}% of those answering) "
+            "give the same answer, which differs from the gold label. This is a ranked list "
+            "for adjudication: on MMLU-Redux about 4 in 10 such items had expert-confirmed wrong "
+            "labels; most of the rest were items built around a misconception strong models share.",
             remediation="Adjudicate the listed items (ranked by agreement) and fix wrong labels.",
             scope=dataset.name,
             metrics={"items": len(suspects), "share_of_items": round(len(suspects) / len(gold), 4)},
-            witness={"sample": suspects[:WITNESS_LIMIT]},
+            witness={"sample": suspects},  # complete: every item needs adjudication
         )
     ]
 

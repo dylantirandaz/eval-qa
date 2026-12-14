@@ -66,11 +66,13 @@ class Thresholds:
     spec_near_correct_share: float = 0.8
     spec_test_fail_share: float = 0.8
 
-    # Item analysis: a likely wrong gold label needs consensus_min_models above-median models
-    # agreeing on one non-gold answer, being consensus_min_share of those answering; negative
+    # Item analysis: a likely wrong gold label needs consensus_min_models of the strongest
+    # consensus_strong_models models (never the weaker half) agreeing on one non-gold answer,
+    # being consensus_min_share of those answering; negative
     # discrimination is screened at false-discovery rate discrimination_fdr
     consensus_min_models: int = 3
-    consensus_min_share: float = 0.8
+    consensus_strong_models: int = 10
+    consensus_min_share: float = 0.7
     discrimination_min_models: int = 15
     discrimination_fdr: float = 0.05
 
