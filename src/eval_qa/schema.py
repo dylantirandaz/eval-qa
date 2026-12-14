@@ -238,7 +238,7 @@ class RunBundle:
     published_scores: dict[str, float] = field(default_factory=dict)
     # Optional claimed rankings [(better_model, worse_model)] to test for statistical significance
     claimed_rankings: list[tuple[str, str]] = field(default_factory=list)
-    # Optional rescore callable: (trial) -> float | None
+    # Optional rescore callable: (trial) -> float | None; raise LookupError for unknown items
     rescore_fn: Callable[[TrialRecord], float | None] | None = None
     # Optional benchmark domains/repos that web search must never hit
     self_contamination_domains: tuple[str, ...] = ()

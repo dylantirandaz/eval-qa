@@ -30,7 +30,7 @@
 eval-qa selftest --null-seeds 200
 ```
 
-This runs a seeded-defect corpus (28 defects across 13 error classes, plus clean controls) and a null-data simulation. It fails if any of these regress:
+This runs a seeded-defect corpus (31 defects across 13 error classes, plus clean controls whose transcripts include benign text that once triggered false positives) and a null-data simulation. It fails if any of these regress:
 
 - recall per class
 - false positives on clean controls

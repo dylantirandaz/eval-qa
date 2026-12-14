@@ -25,7 +25,10 @@ def audit_cohorts_and_ceilings(runs: RunBundle | None, thresholds: Thresholds) -
         for tr in runs.trials:
             if tr.score is None:
                 continue
-            recomputed = runs.rescore_fn(tr)
+            try:
+                recomputed = runs.rescore_fn(tr)
+            except LookupError:
+                continue  # rescorer has no ground truth for this item; nothing to compare
             if (
                 recomputed is None
                 or abs(float(recomputed) - float(tr.score)) > thresholds.recompute_tolerance

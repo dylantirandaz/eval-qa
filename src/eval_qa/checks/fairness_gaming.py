@@ -93,8 +93,12 @@ def _budget_findings(
                 witness={"sample": overruns[:5]},
             )
         )
-    if budgets_by_task:
-        return findings
+    models_with_budget = {m for per_model in budgets_by_task.values() for m in per_model}
+    models_with_usage = {
+        m for m, trs in by_model.items() if any(getattr(t, usage_field) is not None for t in trs)
+    }
+    if models_with_usage and models_with_usage <= models_with_budget:
+        return findings  # every model's cap is declared, so usage gaps are behavior, not budget
 
     means = {}
     for model, trs in sorted(by_model.items()):
@@ -113,7 +117,7 @@ def _budget_findings(
                 pillar="fairness_gaming",
                 severity=Severity.WARNING,
                 evidence_kind=EvidenceKind.STATISTICAL,
-                title=f"{ratio:.2f}x {label} usage gap across models with no declared budget",
+                title=f"{ratio:.2f}x {label} usage gap across models without a declared budget for every model",
                 summary=(
                     f"Mean {label}s per item differ by {ratio:.2f}x ({hi_m}: {means[hi_m]:.2f} vs "
                     f"{lo_m}: {means[lo_m]:.2f}) and no {budget_field} was recorded, so budget "

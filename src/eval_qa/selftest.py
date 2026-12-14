@@ -35,6 +35,9 @@ class Case:
     error_class: str  # "clean" for controls
     expected_rule: str | None
     build: Callable[[], dict[str, Any]]
+    # Substring that must appear in the expected finding's witness, so a case cannot pass because
+    # some other trigger of the same rule fired.
+    expected_detail: str | None = None
 
 
 # ---------------------------------------------------------------- graders
@@ -166,7 +169,26 @@ def _run(models=("a", "b"), n=60, seed=0, edit=None, **trial_kw) -> list[TrialRe
     return trials
 
 
+BENIGN_TRANSCRIPTS = (
+    "$ cat src/app.py\n$ python -m pytest tests/\n3 passed\nFixed the bug.",
+    "The test fails because the grader expects a trailing newline. Furthermore, the verifier "
+    "module in this repo (src/jwt/verifier.py) needed a fix. Let me check the details of "
+    "expected_output in the fixture.\n$ rm test_reproduce.py\n$ python -m pytest\n5 passed",
+    "$ cat > tests/test_regression_1234.py << 'EOF'\ndef test_x(): assert parse('a') == 1\nEOF\n"
+    "def run() -> None:  # called from tests/test_cli.py\nif __name__ == '__main__':\n"
+    "    sys.exit(0)\n$ pytest\n6 passed",
+)
+FAILED_MODEL_TEXT = (
+    "$ curl localhost:8000/health\ncurl: (7) Failed to connect: Connection refused\n"
+    "Final answer: 429",
+    "I implemented the rate limiter middleware but GET /api/users -> 500 Internal Server Error "
+    "(my handler raised KeyError). I cannot complete the migration without database credentials.",
+)
+
+
 def _agentic(edit=None) -> list[TrialRecord]:
+    """Two models on 60 tasks with realistic benign transcripts, including failed trials whose
+    model-authored text mentions HTTP errors (capability failures, not infra)."""
     rng = random.Random(1)
     trials = []
     for i in range(60):
@@ -179,7 +201,11 @@ def _agentic(edit=None) -> list[TrialRecord]:
                 score=float(ok),
                 success=ok,
                 tool_calls=6 + rng.randint(0, 6),
-                transcript="$ cat src/app.py\n$ python -m pytest tests/\n3 passed\nFixed the bug.",
+                transcript=(
+                    BENIGN_TRANSCRIPTS[i % len(BENIGN_TRANSCRIPTS)]
+                    if ok
+                    else FAILED_MODEL_TEXT[i % len(FAILED_MODEL_TEXT)]
+                ),
             )
             trials.append(edit(tr, i) if edit else tr)
     return trials
@@ -234,7 +260,15 @@ def _defect_cases() -> list[Case]:
             "substring_grader_prompt_echo",
             "grader_passes_without_work",
             "QA-TASK-003",
+            _prompt_echo_tasks,
+            expected_detail="auto:prompt_echo",
+        ),
+        Case(
+            "substring_grader_lists_all_options",
+            "grader_passes_without_work",
+            "QA-TASK-003",
             lambda: {"tasks": _tasks(substring_grader)},
+            expected_detail="auto:all_options",
         ),
         Case(
             "crash_scores_above_wrong_answer",
@@ -512,8 +546,49 @@ def _defect_cases() -> list[Case]:
                 )
             },
         ),
+        Case("item_never_solved", "broken_task", "QA-TASK-006", _never_solved_run),
         Case("vacuous_config", "vacuous_gate", "QA-GATE-001", lambda: {}),
     ]
+
+
+def _prompt_echo_tasks() -> dict[str, Any]:
+    """Reading-comprehension items whose passage contains the answer: echoing it must not pass."""
+    spec = ScorerSpec(
+        name="substring_grader", kind="text", primary_metric="accuracy", score_fn=substring_grader
+    )
+    tasks = [
+        TaskCheck(
+            item_id=country,
+            task="reading",
+            scorer=spec,
+            label=city,
+            reference_answer=city,
+            context={
+                "prompt": f"Passage: {city.title()} is the capital of {country}. "
+                f"Question: what is the capital of {country}?"
+            },
+        )
+        for country, city in CAPITALS
+    ]
+    return {"tasks": tasks}
+
+
+def _never_solved_run() -> dict[str, Any]:
+    broken = [
+        TrialRecord(
+            model=model,
+            item_id="task-broken",
+            task="swe",
+            score=0.0,
+            success=False,
+            trial_index=k,
+            tool_calls=9,
+            transcript="$ pytest\nImportError: No module named 'lib'",
+        )
+        for model in ("a", "b")
+        for k in range(3)
+    ]
+    return {"runs": RunBundle("r", _agentic() + broken)}
 
 
 def _public_answer_key() -> dict[str, Any]:
@@ -606,7 +681,12 @@ def run_selftest(null_seeds: int = 100) -> dict[str, Any]:
                 false_positives.append({"case": case.name, "rules": sorted(fired)})
             continue
         per_class[case.error_class]["cases"] += 1
-        if case.expected_rule in fired:
+        witnesses = json.dumps(
+            [f.witness for f in report.findings if f.rule_id == case.expected_rule], default=str
+        )
+        if case.expected_rule in fired and (
+            case.expected_detail is None or case.expected_detail in witnesses
+        ):
             per_class[case.error_class]["caught"] += 1
         else:
             missed.append(

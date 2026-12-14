@@ -12,7 +12,7 @@ import math
 import re
 import zlib
 from collections import Counter, defaultdict
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 from scipy.optimize import minimize
@@ -90,6 +90,13 @@ def _extract_meta_features(
     return sorted(cat_cols), sorted(num_cols)
 
 
+def _finite_number(value: Any) -> float | None:
+    """Numeric metadata value, or None for missing/NaN/inf (treated as missing, not as signal)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(float(value)) else None
+
+
 def _low_cardinality(cat_cols: list[str], items: list[ItemRecord]) -> list[str]:
     return [
         col
@@ -106,7 +113,7 @@ def _meta_encoder(
     stats = {}
     for col in num_cols:
         vals = [
-            float(it.visible_metadata[col]) for it in tr if it.visible_metadata.get(col) is not None
+            v for v in (_finite_number(it.visible_metadata.get(col)) for it in tr) if v is not None
         ]
         mu = float(np.mean(vals)) if vals else 0.0
         sd = float(np.std(vals)) if vals else 1.0
@@ -122,8 +129,8 @@ def _meta_encoder(
             vec = [1.0]
             for col in num_cols:
                 mu, sd = stats[col]
-                raw = it.visible_metadata.get(col)
-                vec.append((float(raw) - mu) / sd if raw is not None else 0.0)
+                raw = _finite_number(it.visible_metadata.get(col))
+                vec.append((raw - mu) / sd if raw is not None else 0.0)
             if use_prompt_len:
                 vec.append((len(it.prompt) - len_mu) / len_sd)
             for col in cat_cols:

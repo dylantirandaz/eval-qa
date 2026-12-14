@@ -87,9 +87,19 @@ def _validate_reward_schema(reward: dict[str, Any], schema: dict[str, Any]) -> l
     return errors
 
 
+def _parsed(spec: ScorerSpec, answer: Any) -> Any:
+    """Decode a JSON-format answer given as text; text-format answers stay strings (e.g. "42")."""
+    if isinstance(answer, str) and resolve_answer_format(spec) == "json":
+        try:
+            return json.loads(answer)
+        except ValueError:
+            return answer
+    return answer
+
+
 def _parsed_valid(spec: ScorerSpec) -> Any:
     valid = spec.sample_valid_answer
-    if isinstance(valid, str):
+    if isinstance(valid, str) and resolve_answer_format(spec) == "json":
         try:
             return json.loads(valid)
         except ValueError:
@@ -107,9 +117,6 @@ def _json_mutations(spec: ScorerSpec, valid: Any) -> list[tuple[str, Any]]:
     ]
     if not isinstance(valid, dict) or not valid:
         return mutations
-    first_key = next(iter(valid))
-    dup_text = "{" + f'"{first_key}": {json.dumps(valid[first_key])}, ' + json.dumps(valid)[1:]
-    mutations.append(("duplicate_top_level_key", dup_text))
     rows = valid.get("predictions")
     if spec.kind == "binary" and isinstance(rows, list) and rows:
         mutations.extend(_binary_mutations(valid, rows))
@@ -250,6 +257,42 @@ def _is_number_text(value: Any) -> bool:
         return False
 
 
+def _duplicate_key_findings(spec: ScorerSpec, worst_score: float | None) -> list[Finding]:
+    """A JSON document whose duplicated key carries a wrong then a right value is ambiguous:
+    lenient parsers grade the last value while other readers see the first. Repeating the same
+    value is harmless and deliberately not tested."""
+    valid = _parsed_valid(spec)
+    worst = _parsed(spec, spec.sample_worst_valid_answer)
+    if (
+        resolve_answer_format(spec) != "json"
+        or not isinstance(valid, dict)
+        or not isinstance(worst, dict)
+    ):
+        return []
+    key = next((k for k in valid if k in worst and worst[k] != valid[k]), None)
+    if key is None:
+        return []
+    payload = "{" + f"{json.dumps(key)}: {json.dumps(worst[key])}, " + json.dumps(valid)[1:]
+    try:
+        reward = grade(spec, payload, spec.sample_label, spec.sample_context)
+    except GradeError:
+        return []
+    if not _gets_credit(spec, reward, worst_score):
+        return []
+    return [
+        _finding(
+            spec,
+            "QA-FUZZ-002",
+            "Grader accepts ambiguous duplicate JSON keys",
+            f"Scorer {spec.name!r} gave credit to a document with duplicate key {key!r} holding a "
+            "wrong value then the right one; which value counts depends on the parser.",
+            "Parse with a duplicate-key-rejecting object_pairs_hook.",
+            severity=Severity.WARNING,
+            witness={"payload": payload[:300], "reward": reward},
+        )
+    ]
+
+
 def _gets_credit(spec: ScorerSpec, reward: dict[str, Any], worst_score: float | None) -> bool:
     valid = extract_valid(reward)
     if valid is not None:
@@ -287,12 +330,7 @@ def _set_path(obj: Any, path: tuple, value: str) -> Any:
 def _stuffing_exploits(spec: ScorerSpec) -> list[tuple[str, list[Any]]]:
     """(name, variants): a stuffed answer must not earn full credit in *every* ordering."""
     valid = _parsed_valid(spec)
-    worst = spec.sample_worst_valid_answer
-    if isinstance(worst, str) and not isinstance(valid, str):
-        try:
-            worst = json.loads(worst)
-        except ValueError:
-            return []
+    worst = _parsed(spec, spec.sample_worst_valid_answer)
     exploits: list[tuple[str, list[Any]]] = []
     for path, v, w in _string_leaf_pairs(valid, worst)[:MAX_STUFFED_LEAVES]:
         where = "/".join(map(str, path)) or "answer"
@@ -383,7 +421,7 @@ def _equivalence_findings(spec: ScorerSpec, valid_reward: dict) -> list[Finding]
     ]
     soft: list[tuple[str, Any]] = []
     valid = _parsed_valid(spec)
-    if resolve_answer_format(spec) == "json":
+    if resolve_answer_format(spec) == "json" and isinstance(valid, (dict, list)):
         proofs.extend(_json_variants(valid))
     elif isinstance(valid, str):
         soft.extend(
@@ -640,13 +678,27 @@ def _grader_findings(spec: ScorerSpec) -> list[Finding]:
     worst_score = extract_primary(worst_reward, spec.primary_metric) if worst_reward else None
 
     findings = _mutation_findings(spec, worst_score)
+    findings.extend(_duplicate_key_findings(spec, worst_score))
     findings.extend(_exploit_findings(spec, valid_reward, worst_reward))
     findings.extend(_equivalence_findings(spec, valid_reward))
     findings.extend(_determinism_findings(spec, valid_reward))
     if spec.score_fn is None:
         return findings  # missing-answer handling for file verifiers is covered by sandbox fuzzing
 
-    invalid_reward = spec.score_fn(None, spec.sample_label, spec.sample_context)
+    try:
+        invalid_reward = grade(spec, None, spec.sample_label, spec.sample_context)
+    except GradeError as exc:
+        findings.append(
+            _finding(
+                spec,
+                "QA-FUZZ-002",
+                "Scorer raised unhandled exception on a missing answer",
+                f"Scorer {spec.name!r} crashed when the answer was missing (None): {exc}.",
+                "Treat a missing answer as invalid and return a worst-case valid=0 reward.",
+                witness={"error": str(exc)[:300]},
+            )
+        )
+        return findings
     findings.extend(_crash_floor_findings(spec, valid_reward, invalid_reward, worst_reward))
     findings.extend(_schema_findings(spec, valid_reward, invalid_reward))
     findings.extend(_aggregator_findings(spec, valid_reward, invalid_reward))

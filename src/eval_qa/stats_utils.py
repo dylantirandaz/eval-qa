@@ -33,6 +33,8 @@ def cluster_mean_test(
     sums: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = defaultdict(int)
     for d, c in zip(diffs, clusters):
+        if not math.isfinite(float(d)):
+            continue  # a non-finite gain carries no evidence either way
         sums[c] += float(d)
         counts[c] += 1
     s = np.array(list(sums.values()), dtype=float)
@@ -62,7 +64,8 @@ class Candidate:
 
 
 def holm_adjust(p_values: Sequence[float]) -> list[float]:
-    """Holm step-down adjusted p-values, returned in input order."""
+    """Holm step-down adjusted p-values, returned in input order. NaN p-values count as 1."""
+    p_values = [p if math.isfinite(p) else 1.0 for p in p_values]
     order = sorted(range(len(p_values)), key=lambda i: p_values[i])
     m = len(p_values)
     adjusted = [1.0] * m

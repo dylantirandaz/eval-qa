@@ -131,7 +131,9 @@ def _derive_samples(
             continue
         worst = row.get("worst_answer")
         if worst is None and isinstance(ref, str) and item.classes:
-            worst = next((c for c in item.classes if c != item.label), None)
+            worst = next(
+                (c for c in item.classes if str(c) not in (str(item.label), str(ref))), None
+            )
         return {
             "sample_label": item.label,
             "sample_valid_answer": ref,
@@ -212,9 +214,9 @@ def _rescore_fn(
     by_id = {it.item_id: it for it in items}
 
     def rescore(trial: TrialRecord) -> float | None:
-        item = by_id.get(trial.item_id)
+        item = by_id.get(str(trial.item_id))
         if item is None:
-            return None
+            raise LookupError(trial.item_id)
         try:
             reward = grade(scorer, trial.raw_output, item.label, item_context(item))
         except GradeError:
@@ -227,7 +229,12 @@ def _rescore_fn(
 def _build_runs(opts: dict[str, Any], base: Path, target: str) -> RunBundle:
     p = _resolve(base, opts["trials_jsonl"])
     trials = [
-        TrialRecord(**{k: v for k, v in r.items() if k in TrialRecord.__dataclass_fields__})
+        TrialRecord(
+            **{
+                **{k: v for k, v in r.items() if k in TrialRecord.__dataclass_fields__},
+                "item_id": str(r["item_id"]),
+            }
+        )
         for r in _read_jsonl(p)
     ]
     pub = {}

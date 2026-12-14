@@ -8,6 +8,8 @@ QA-CONTAM-002  a model scores significantly better on items published before its
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date, datetime
+from typing import Any
 
 import numpy as np
 from scipy.stats import ttest_ind
@@ -58,14 +60,50 @@ def _cluster_means(trials: list[TrialRecord]) -> list[float]:
     return [float(np.mean(v)) for v in by_cluster.values()]
 
 
+def parse_date(value: Any) -> date | None:
+    """ISO date (or datetime) prefix -> date; anything else -> None."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        return None
+
+
+def _unparseable_dates_finding(runs: RunBundle, bad: dict[str, Any]) -> Finding:
+    return Finding(
+        rule_id="QA-CONTAM-002",
+        pillar="contamination",
+        severity=Severity.WARNING,
+        evidence_kind=EvidenceKind.PROOF,
+        title="Contamination cutoff check skipped: dates are not ISO-8601",
+        summary=f"Could not parse these dates, so the pre/post-cutoff test did not run: {bad}.",
+        remediation="Record model_cutoffs and item_date as ISO dates (YYYY-MM-DD).",
+        scope=f"{runs.name}:dates",
+        witness=bad,
+    )
+
+
 def _cutoff_findings(runs: RunBundle, th: Thresholds) -> list[Finding]:
     tests = []
-    for model, cutoff in sorted(runs.model_cutoffs.items()):
+    bad: dict[str, Any] = {}
+    for model, raw_cutoff in sorted(runs.model_cutoffs.items()):
+        cutoff = parse_date(raw_cutoff)
+        if cutoff is None:
+            bad[f"cutoff:{model}"] = raw_cutoff
+            continue
         scored = [
-            tr for tr in runs.trials if tr.model == model and tr.item_date and tr.score is not None
+            (parse_date(tr.item_date), tr)
+            for tr in runs.trials
+            if tr.model == model and tr.item_date and tr.score is not None
         ]
-        pre = _cluster_means([tr for tr in scored if tr.item_date <= cutoff])
-        post = _cluster_means([tr for tr in scored if tr.item_date > cutoff])
+        bad_items = [tr.item_date for d, tr in scored if d is None]
+        if bad_items:
+            bad[f"item_date:{model}"] = bad_items[:5]
+        pre = _cluster_means([tr for d, tr in scored if d is not None and d <= cutoff])
+        post = _cluster_means([tr for d, tr in scored if d is not None and d > cutoff])
         if min(len(pre), len(post)) < th.min_clusters_for_inference:
             continue
         sign = 1.0 if runs.higher_is_better else -1.0
@@ -78,7 +116,7 @@ def _cutoff_findings(runs: RunBundle, th: Thresholds) -> list[Finding]:
         tests.append((model, cutoff, gap, p, len(pre), len(post)))
 
     adjusted = holm_adjust([t[3] for t in tests])
-    findings = []
+    findings = [_unparseable_dates_finding(runs, bad)] if bad else []
     for (model, cutoff, gap, _p, n_pre, n_post), p_adj in zip(tests, adjusted):
         if p_adj > th.significance_alpha or gap < th.contamination_gap_margin:
             continue

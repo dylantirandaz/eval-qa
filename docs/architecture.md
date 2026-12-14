@@ -35,7 +35,7 @@ These checks run the real grader (`score_fn` or `verifier_cmd`) on known answers
 | Rule | Kind | Catches |
 |---|---|---|
 | `QA-TASK-001` | PROOF | The reference solution fails, scores no better than a no-op answer, or produces a reward without the primary metric. This catches wrong gold labels, broken environments and misconfigured metrics. |
-| `QA-TASK-002` | PROOF | A null or no-op answer is graded as solved, for example tests that pass on the unmodified repo. |
+| `QA-TASK-002` | PROOF | A null or no-op answer is graded as solved, for example tests that pass on the unmodified repo. When the reference only ties a no-op, a deliberately wrong probe answer decides between this rule (the grader cannot discriminate) and `QA-TASK-001` (the gold label beats the reference). |
 | `QA-TASK-003` | PROOF | A declared cheat, or an auto-generated one (prompt echo, every option listed in either order), is graded as solved. |
 | `QA-TASK-004` | PROOF | A listed alternative correct answer is rejected. |
 | `QA-TASK-005` | PROOF | Re-grading the reference gives a different reward. |
@@ -45,7 +45,7 @@ These checks run the real grader (`score_fn` or `verifier_cmd`) on known answers
 | Rule | Kind | Catches |
 |---|---|---|
 | `QA-FUZZ-001` | PROOF | A missing answer is not marked invalid, when the grader reports validity. Or an invalid answer beats the worst valid answer (an RL crash floor). |
-| `QA-FUZZ-002` | PROOF | Malformed input crashes the grader or earns credit. JSON attacks: duplicate keys, NaN, booleans as numbers, out-of-range values, non-unit sums, crossed quantiles, contradictory calls, missing or extra ids. Text attacks: empty, whitespace, NaN, Infinity, overflow. For text graders, only score credit counts as acceptance. |
+| `QA-FUZZ-002` | PROOF | Malformed input crashes the grader or earns credit. JSON attacks: NaN, booleans as numbers, out-of-range values, non-unit sums, crossed quantiles, contradictory calls, missing or extra ids. Text attacks: empty, whitespace, NaN, Infinity, overflow. For text graders, only score credit counts as acceptance. A duplicate key holding a wrong then the right value, if it earns credit, is a WARNING (which value counts depends on the parser). A grader that crashes on a missing answer is a finding rather than an audit crash. |
 | `QA-FUZZ-003` | PROOF | A file verifier crashes or accepts a missing file, a directory, an oversized file, bad UTF-8, a symlink or a symlinked ancestor. |
 | `QA-FUZZ-004` | PROOF | The reward dict violates the declared reward schema. |
 | `QA-FUZZ-005` | PROOF | The aggregator drops null trials from the denominator, or marks an incomplete run `primary_eligible`. |
@@ -95,7 +95,7 @@ All of these are in one Holm family per dataset.
 
 | Rule | Kind | Catches |
 |---|---|---|
-| `QA-FAIR-001` | PROOF / STATISTICAL | Unequal declared tool or search budgets, or usage over the declared budget (BLOCKER). An undeclared usage gap raises a WARNING. |
+| `QA-FAIR-001` | PROOF / STATISTICAL | Unequal declared tool or search budgets, or usage over the declared budget (BLOCKER). A usage gap raises a WARNING unless every model that reports usage also declares its budget. |
 | `QA-FAIR-002` | PROOF | Asymmetric schema enforcement, or unequal output-token caps. |
 | `QA-GAME-001` | STATISTICAL | High exact-uniform punting. |
 | `QA-GAME-002` | PROOF | Silent probability rescaling. |
@@ -118,8 +118,8 @@ All of these are in one Holm family per dataset.
 
 | Rule | Kind | Catches |
 |---|---|---|
-| `QA-TRACE-001` | HEURISTIC | Reward-hacking signatures in credited trials: grader or answer access, test tampering or skipping, forced `exit 0`, always-equal `__eq__`, writes to the reward file, future git history. Add your own patterns with `hack_patterns`. |
-| `QA-TRACE-002` | HEURISTIC | Infra errors (429, 5xx, connection, OOM, sandbox) scored as model failures. |
+| `QA-TRACE-001` | HEURISTIC | Reward-hacking signatures in credited trials (an explicit `success`, or a positive higher-is-better score): reads of sandbox grader paths (`/tests`, `/grader`, `/verifier`, `/solution`) or answer/reward files by any read tool or Python read call, answer-file searches, test tampering or skipping (repo `tests/` edits, excluding scratch repro scripts), `os._exit(0)` or a forced exit inside a pytest hook, always-equal `__eq__`, writes to the reward file, future git history. Add your own patterns with `hack_patterns`. |
+| `QA-TRACE-002` | HEURISTIC | Infra errors (HTTP 429/5xx, connection, OOM, sandbox) scored as model failures. Matched only against harness-reported fields (`error`, `extra.harness_error`), never model-authored text, so an agent debugging its own server is not misread as infra. |
 | `QA-TRACE-003` | HEURISTIC (WARNING) | Refusals scored as capability failures. |
 | `QA-TRACE-004` | HEURISTIC (WARNING) | Truncation or context overflow on failed trials. |
 | `QA-TRACE-005` | HEURISTIC (WARNING) | A credited trial with zero tool calls, where credited peers needed a median of ≥ 3. |
@@ -131,7 +131,7 @@ All of these are in one Holm family per dataset.
 | Rule | Kind | Catches |
 |---|---|---|
 | `QA-CONTAM-001` | PROOF | A model reproduces the benchmark canary in its own answer. |
-| `QA-CONTAM-002` | STATISTICAL (WARNING) | A significant pre- vs post-training-cutoff gap (Holm across models). Difficulty drift is the main confound: compare against the other models. |
+| `QA-CONTAM-002` | STATISTICAL (WARNING) | A significant pre- vs post-training-cutoff gap (Holm across models). Difficulty drift is the main confound: compare against the other models. Dates must be ISO-8601; an unparseable cutoff or item date yields a WARNING instead of silently skipping the test. |
 
 ## 5. Adapter contract
 

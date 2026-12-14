@@ -77,6 +77,8 @@ def run_verifier(
                 reward = json.loads(reward_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 reward = None
+            if not isinstance(reward, dict):
+                reward = None
         tail = (proc.stderr or proc.stdout)[-STDERR_TAIL_CHARS:]
         return VerifierRun(proc.returncode == 0, proc.returncode, tail, reward)
 

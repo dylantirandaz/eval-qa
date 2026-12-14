@@ -27,6 +27,7 @@ from eval_qa.grading import (
 from eval_qa.schema import EvidenceKind, Finding, Severity, TaskCheck
 
 WITNESS_ITEMS = 10
+WRONG_ANSWER_PROBE = "__eval_qa_deliberately_wrong_answer__"
 
 RULES = {
     "QA-TASK-001": (
@@ -121,9 +122,37 @@ def _reference_findings(check: TaskCheck, ref: _Outcome) -> list[tuple[str, dict
     if accepted_noops:
         return [("QA-TASK-002", {**base, "null_answers": accepted_noops})]
     if tied_noops:
-        reason = "reference scores no better than a no-op answer (wrong gold or no-op passes)"
-        return [("QA-TASK-001", {**base, "null_answers": tied_noops, "reason": reason})]
+        return [_diagnose_noop_tie(check, ref, base, tied_noops)]
     return []
+
+
+def _beats(check: TaskCheck, a: _Outcome, b: _Outcome) -> bool:
+    spec = check.scorer
+    sa = extract_primary(a.reward or {}, spec.primary_metric)
+    sb = extract_primary(b.reward or {}, spec.primary_metric)
+    return sa is not None and sb is not None and is_better(spec, sa, sb)
+
+
+def _diagnose_noop_tie(
+    check: TaskCheck, ref: _Outcome, base: dict[str, Any], tied: list[Any]
+) -> tuple[str, dict[str, Any]]:
+    """The reference ties a no-op answer. Decide whether the reference or the grader is at fault.
+
+    If a nonsense answer scores below the reference, the grader discriminates and the no-op is
+    being passed (TASK-002). If the gold label itself, submitted as the answer, beats the
+    reference, the reference/gold pair is wrong (TASK-001).
+    """
+    witness = {**base, "null_answers": tied}
+    if isinstance(check.reference_answer, str):
+        if _beats(check, ref, _grade(check, WRONG_ANSWER_PROBE)):
+            return "QA-TASK-002", {**witness, "reason": "no-op scores like the reference"}
+        if isinstance(check.label, str) and _beats(check, _grade(check, check.label), ref):
+            return "QA-TASK-001", {**witness, "reason": "gold label outscores the reference"}
+        return "QA-TASK-002", {**witness, "reason": "grader gives every answer the same score"}
+    return "QA-TASK-001", {
+        **witness,
+        "reason": "reference scores no better than a no-op answer (wrong gold or no-op passes)",
+    }
 
 
 def _auto_cheats(check: TaskCheck) -> list[tuple[str, Any]]:
