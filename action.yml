@@ -1,0 +1,52 @@
+name: "Eval QA Gate"
+description: "Run deterministic and statistical benchmark QA checks (scorers, shortcuts, splits, fairness, stats) and emit SARIF + Markdown reports."
+inputs:
+  config:
+    description: "Path to evalqa.toml in the target benchmark repository"
+    required: false
+    default: "evalqa.toml"
+  fail-on-warning:
+    description: "Fail the CI gate on warnings in addition to blockers"
+    required: false
+    default: "false"
+  sarif-out:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "eval-qa-report.sarif"
+  json-out:
+    description: "Output path for JSON report"
+    required: false
+    default: "eval-qa-report.json"
+  md-out:
+    description: "Output path for Markdown summary"
+    required: false
+    default: "eval-qa-report.md"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install eval-qa
+      shell: bash
+      run: pip install --no-cache-dir "${{ github.action_path }}"
+    - name: Run eval-qa check
+      shell: bash
+      run: |
+        EXTRA=""
+        if [ "${{ inputs.fail-on-warning }}" = "true" ]; then
+          EXTRA="--fail-on-warning"
+        fi
+        set +e
+        eval-qa check -c "${{ inputs.config }}" \
+          --json-out "${{ inputs.json-out }}" \
+          --md-out "${{ inputs.md-out }}" \
+          --sarif-out "${{ inputs.sarif-out }}" \
+          $EXTRA
+        CODE=$?
+        if [ -f "${{ inputs.md-out }}" ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
+          cat "${{ inputs.md-out }}" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit $CODE
