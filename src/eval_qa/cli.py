@@ -9,32 +9,22 @@ from pathlib import Path
 
 from eval_qa import propose, report, selftest
 from eval_qa.adapters import load_target
-from eval_qa.config import AuditConfig, load_config
+from eval_qa.config import PILLARS, AuditConfig, load_config
 from eval_qa.llm import DEFAULT_API_KEY_ENV, DEFAULT_API_URL, make_http_judge
+from eval_qa.profiles import PROFILES, get_profile
 from eval_qa.runner import run_audit
 from eval_qa.schema import RunBundle
 
-SAMPLE_CONFIG = """# eval-qa configuration (harness-agnostic benchmark QA & CI gate)
+SAMPLE_CONFIG_TEMPLATE = """# eval-qa configuration (harness-agnostic benchmark QA & CI gate)
 target = "my-benchmark"
 adapter = "generic"            # generic | harbor | phenobench
 fail_on_warning = false
 
 pillars = [
-  "scorer_fuzz",
-  "task_validity",
-  "shortcuts",
-  "splits_leakage",
-  "cohorts_ceilings",
-  "fairness_gaming",
-  "stats_provenance",
-  "transcripts",
-  "contamination",
+{pillar_lines}
 ]
 
-# Pillars that must actually execute. A required pillar that is skipped for missing inputs fails
-# the gate (QA-GATE-002); a run where nothing executes always fails (QA-GATE-001).
-required_pillars = ["scorer_fuzz", "task_validity", "splits_leakage"]
-
+{type_block}
 [options]
 # items_jsonl = "data/items.jsonl"
 # trials_jsonl = "runs/trials.jsonl"
@@ -63,6 +53,30 @@ query_budget_ratio_blocker = 1.5
 # owner = "eval-team"
 # reason = "Open-book web track is explicitly documented as an upper bound."
 """
+
+
+UNTYPED_BLOCK = """# Pillars that must actually execute. A required pillar that is skipped for missing inputs fails
+# the gate (QA-GATE-002); a run where nothing executes always fails (QA-GATE-001).
+# Or set eval_type (mcq, short_answer, code, agentic, llm_judge, pairwise, forecasting) to get
+# that type's required pillars and a coverage table of which error classes were checked.
+required_pillars = ["scorer_fuzz", "task_validity", "splits_leakage"]
+"""
+
+
+def render_sample_config(eval_type: str | None = None) -> str:
+    if eval_type is None:
+        type_block = UNTYPED_BLOCK
+    else:
+        profile = get_profile(eval_type)
+        type_block = (
+            f"# {profile.description}. Sets required pillars "
+            f"{list(profile.required_pillars)} and reports per-error-class coverage.\n"
+            f'eval_type = "{eval_type}"\n'
+        )
+    pillar_lines = "\n".join(f'  "{p}",' for p in PILLARS)
+    return SAMPLE_CONFIG_TEMPLATE.replace("{pillar_lines}", pillar_lines).replace(
+        "{type_block}", type_block
+    )
 
 
 def attach_judge(cfg: AuditConfig, runs: RunBundle | None) -> None:
@@ -97,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="Write a starter evalqa.toml config file")
     p_init.add_argument("--out", type=Path, default=Path("evalqa.toml"))
     p_init.add_argument("--force", action="store_true")
+    p_init.add_argument("--type", choices=sorted(PROFILES), help="Eval type profile to start from")
 
     p_check = sub.add_parser("check", help="Run deterministic + statistical QA audit")
     p_check.add_argument(
@@ -145,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.out.exists() and not args.force:
             print(f"{args.out} already exists (use --force to overwrite)", file=sys.stderr)
             return 2
-        args.out.write_text(SAMPLE_CONFIG, encoding="utf-8", newline="\n")
+        args.out.write_text(render_sample_config(args.type), encoding="utf-8", newline="\n")
         print(f"Wrote starter config to {args.out}")
         return 0
 

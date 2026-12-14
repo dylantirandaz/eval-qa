@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eval_qa.profiles import get_profile
 from eval_qa.schema import Waiver
 
 
@@ -98,6 +99,8 @@ PILLARS: tuple[str, ...] = (
 class AuditConfig:
     target: str = "benchmark"
     adapter: str = "generic"
+    # Optional eval-type profile (see eval_qa.profiles): default required pillars + coverage table
+    eval_type: str | None = None
     adapter_options: dict[str, Any] = field(default_factory=dict)
     pillars: tuple[str, ...] = PILLARS
     required_pillars: tuple[str, ...] = ()
@@ -133,7 +136,13 @@ def load_config(path: Path) -> AuditConfig:
         )
 
     pillars = tuple(raw.get("pillars", PILLARS))
-    required = tuple(raw.get("required_pillars", ()))
+    eval_type = raw.get("eval_type")
+    if eval_type is not None:
+        eval_type = str(eval_type)
+        profile_required = get_profile(eval_type).required_pillars
+    else:
+        profile_required = ()
+    required = tuple(raw.get("required_pillars", profile_required))
     unknown_pillars = (set(pillars) | set(required)) - set(PILLARS)
     if unknown_pillars:
         raise ValueError(f"Unknown pillar names in {path}: {sorted(unknown_pillars)}")
@@ -145,6 +154,7 @@ def load_config(path: Path) -> AuditConfig:
     return AuditConfig(
         target=str(raw.get("target", path.parent.name)),
         adapter=str(raw.get("adapter", "generic")),
+        eval_type=eval_type,
         adapter_options=dict(raw.get("options", {})),
         pillars=pillars,
         required_pillars=required,

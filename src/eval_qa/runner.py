@@ -21,6 +21,7 @@ from eval_qa.checks.contamination import has_contamination_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
 from eval_qa.checks.transcripts import has_transcript_signal
 from eval_qa.config import AuditConfig, Thresholds
+from eval_qa.profiles import coverage
 from eval_qa.schema import (
     AuditReport,
     DatasetBundle,
@@ -188,6 +189,7 @@ def run_audit(
         skipped[pillar] = "no inputs supplied for this pillar"
 
     findings.extend(_gate_findings(checks_run, skipped, cfg.required_pillars))
+    eval_coverage = coverage(cfg.eval_type, checks_run, skipped) if cfg.eval_type else None
     findings = apply_waivers(findings, cfg.waivers)
     has_blocker = any(f.severity == Severity.BLOCKER for f in findings)
     has_warning = any(f.severity == Severity.WARNING for f in findings)
@@ -204,5 +206,7 @@ def run_audit(
             "waivers_configured": len(cfg.waivers),
             "skipped_pillars": skipped,
             "required_pillars": list(cfg.required_pillars),
+            "eval_type": cfg.eval_type,
+            "coverage": eval_coverage,
         },
     )

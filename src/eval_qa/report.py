@@ -13,6 +13,23 @@ def to_json(report: AuditReport) -> str:
     return json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str) + "\n"
 
 
+def _coverage_lines(report: AuditReport) -> list[str]:
+    rows = report.metadata.get("coverage")
+    if not rows:
+        return []
+    checked = sum(r["checked"] for r in rows)
+    lines = [
+        f"## Coverage for eval type `{report.metadata.get('eval_type')}` ({checked}/{len(rows)})",
+        "",
+        "| Error class | Checked | By / needs |",
+        "|---|---|---|",
+    ]
+    for r in rows:
+        detail = ", ".join(r["pillars"]) if r["checked"] else f"needs {r['needs']}"
+        lines.append(f"| {r['error_class']} | {'yes' if r['checked'] else '**no**'} | {detail} |")
+    return [*lines, ""]
+
+
 def to_markdown(report: AuditReport) -> str:
     status = "PASS" if report.passed else "FAIL"
     lines = [
@@ -27,6 +44,7 @@ def to_markdown(report: AuditReport) -> str:
     for pillar, reason in sorted(skipped.items()):
         lines.append(f"- **Skipped `{pillar}`:** {reason}")
     lines.append("")
+    lines.extend(_coverage_lines(report))
     if not report.findings:
         lines.append("No issues found.")
         return "\n".join(lines) + "\n"
