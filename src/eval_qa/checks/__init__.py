@@ -5,6 +5,7 @@ from eval_qa.checks.construct_validity import audit_construct_validity
 from eval_qa.checks.contamination import audit_contamination
 from eval_qa.checks.data_hygiene import audit_data_hygiene
 from eval_qa.checks.fairness_gaming import audit_fairness_and_gaming
+from eval_qa.checks.harness_integrity import audit_harness_integrity
 from eval_qa.checks.item_analysis import audit_item_analysis
 from eval_qa.checks.outcome_integrity import audit_outcome_integrity
 from eval_qa.checks.scorer_fuzz import audit_scorer_and_verifier
@@ -21,6 +22,7 @@ __all__ = [
     "audit_contamination",
     "audit_data_hygiene",
     "audit_fairness_and_gaming",
+    "audit_harness_integrity",
     "audit_item_analysis",
     "audit_outcome_integrity",
     "audit_scorer_and_verifier",

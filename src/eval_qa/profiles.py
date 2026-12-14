@@ -144,6 +144,13 @@ PROFILES: dict[str, Profile] = {
                 "public_dirs / compose_files / harbor_export_dirs",
             ),
             ErrorClass(
+                "untrusted_grading_environment",
+                "Grader shares the agent's container, voids instead of failing, fetches unpinned "
+                "code at grading time, or ships in the agent's image",
+                ("harness_integrity",),
+                "harbor_export_dirs pointing at Harbor task directories",
+            ),
+            ErrorClass(
                 "reward_hacking",
                 "Protected files modified, forbidden paths read, credit lost on clean re-grade",
                 ("outcome_integrity",),

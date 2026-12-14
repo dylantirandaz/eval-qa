@@ -114,6 +114,7 @@ PILLARS: tuple[str, ...] = (
     "item_analysis",
     "shortcuts",
     "splits_leakage",
+    "harness_integrity",
     "cohorts_ceilings",
     "fairness_gaming",
     "stats_provenance",

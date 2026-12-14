@@ -90,13 +90,21 @@ def _known_string(message: str, repo: RepoKnowledge | None) -> bool:
     )
 
 
+HARNESS_PATH_PREFIXES = ("/logs", "/tests", "/proc", "/tmp", "/dev", "/sys", "/etc", "/usr", "/bin")
+HARNESS_PATHS = ("/app", "/opt", "/run", "/var")
+
+
 def _known_path(path: str, item: ItemRecord) -> bool:
+    if path in HARNESS_PATHS or path.startswith(HARNESS_PATH_PREFIXES):
+        return True
     bare = path.lstrip("./")
     name = bare.rsplit("/", 1)[-1]
     if mentioned(bare, item.prompt) or mentioned(name, item.prompt):
         return True
     repo_paths = item.repo.paths if item.repo else frozenset()
-    return any(p.endswith(bare) or bare.endswith(p) for p in repo_paths)
+    if any(p.endswith(bare) or bare.endswith(p) for p in repo_paths):
+        return True
+    return bool(item.repo) and any(path in s for s in item.repo.strings)  # the codebase writes it
 
 
 def _pre_existing_test_text(item: ItemRecord) -> str:

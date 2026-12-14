@@ -180,6 +180,9 @@ def _created_paths(tree: ast.AST) -> set[str]:
     return created
 
 
+FILE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,6}$")  # routes and repo ids are not files
+
+
 def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset()) -> TestFacts:
     facts = TestFacts()
     for name, source in sorted(sources.items()):
@@ -205,7 +208,11 @@ def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset(
                 if _root_name(node) in bound:
                     facts.project_names.add(node.attr)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if PATH_LITERAL.match(node.value) and node.value not in created:
+                if (
+                    PATH_LITERAL.match(node.value)
+                    and FILE_EXTENSION.search(node.value)
+                    and node.value not in created
+                ):
                     facts.required_paths.add(node.value)
             for literal in _asserted_strings(node):
                 if len(literal.split()) >= MIN_MESSAGE_WORDS:

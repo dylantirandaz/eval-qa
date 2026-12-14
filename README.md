@@ -37,6 +37,7 @@ eval-qa init --type llm_judge      # typed starter config
 | `transcripts` | Reward-hacking actions in credited trials (grader access, test tampering, forced exit codes, always-equal objects, future git history); infra errors, refusals and truncation scored as failures; zero-action successes; items no model ever solves. An optional LLM judge only counts at full severity once it is calibrated against human labels. | HEURISTIC |
 | `contamination` | Models that reproduce the benchmark canary; significant pre- vs post-training-cutoff score gaps. | PROOF / STATISTICAL |
 | `outcome_integrity` | Reward hacking by effect rather than wording: credited trials that read forbidden paths (graders, solutions) or modified protected files (tests, graders), from access logs, diffs, file hashes, or a static parse of the agent's shell and Python actions (variables, `$()`, path normalization, heredocs; obfuscated commands are reported as opaque); success lost on a clean re-grade. Declared in `[options.integrity]`. | PROOF / HEURISTIC |
+| `harness_integrity` | Grading environment wiring in Harbor-format tasks (Terminal-Bench, CWE-bench style): grader sharing the agent's container, unevaluable grading voided instead of scored 0, unpinned downloads at grading time, tests or solutions copied into the agent image, no reference solution, agent network policy. `eval-qa harbor-probe` additionally runs each shared-container task's oracle and an untouched environment through its grader in Docker. | PROOF / HEURISTIC |
 | `task_spec` | Underspecified tasks: the tests (parsed with `ast`) use project names that neither the statement nor the pre-task repo defines, assert exact messages the statement never gives, or require files it never names; tests that near-correct attempts fail across models. | HEURISTIC / STATISTICAL |
 | `item_analysis` | Likely wrong gold: items where strong models agree on the same non-gold answer. Items where weaker models beat stronger ones (Benjamini-Hochberg across items; needs about 20+ models with repeated rollouts). | HEURISTIC / STATISTICAL |
 | `construct_validity` | Claims the eval declares in `[options.validity]`, tested against runs under ablated or transformed conditions: an input claimed necessary that provably is not (equivalence-style, so small runs stay silent), scores that move under a transformation that should not matter, no correlation with same-skill benchmarks, or high correlation with an unrelated property. | STATISTICAL |
@@ -54,15 +55,29 @@ eval-qa init --type llm_judge      # typed starter config
 eval-qa selftest --null-seeds 200
 ```
 
-This runs a seeded-defect corpus (45 defects across 19 error classes, plus 11 clean controls, including transcripts with benign text that once triggered false positives) and two null-data simulations (dataset shortcuts and pairwise judging). It fails if any of these regress:
+This runs a seeded-defect corpus (47 defects across 20 error classes, plus 12 clean controls, including transcripts with benign text that once triggered false positives) and two null-data simulations (dataset shortcuts and pairwise judging). It fails if any of these regress:
 
 - recall per class
 - false positives on clean controls
 - the statistical family-wise false-positive rate (pairwise: fails only if significantly above alpha)
 
-CI runs it on every push. The current results are 100% recall on the corpus, 0 of 11 clean controls flagged, a shortcut null false-positive rate of 0% over 200 seeds, and a pairwise null rate of 2% over 100 simulated arenas, against a 5% target. Separately, the pairwise position test was measured at 5.0% over 400 null simulations, and near-duplicate detection found 899 of 900 planted one-word edits. In simulation, QA-ITEM-001 recalled 97% of planted wrong labels with 2 false flags in 9,000 clean items; QA-VALID-001 caught 100 of 100 evals answerable without the passage at a 5% false-alarm rate on valid evals.
+CI runs it on every push. The current results are 100% recall on the corpus, 0 of 12 clean controls flagged, a shortcut null false-positive rate of 0% over 200 seeds, and a pairwise null rate of 2% over 100 simulated arenas, against a 5% target. Separately, the pairwise position test was measured at 5.0% over 400 null simulations, and near-duplicate detection found 899 of 900 planted one-word edits. In simulation, QA-ITEM-001 recalled 97% of planted wrong labels with 2 false flags in 9,000 clean items; QA-VALID-001 caught 100 of 100 evals answerable without the passage at a 5% false-alarm rate on valid evals.
 
 The corpus measures whether each detector works. It is not an estimate of recall on unknown real-world bugs. When you find a benchmark bug that `eval-qa` missed, add it to `selftest.py` as a new case.
+
+### Validated on real benchmarks
+
+Each check was run on a public benchmark and every flag was read by hand; the false positives found this way were fixed and turned into regression tests.
+
+| Benchmark | Result |
+|---|---|
+| MMLU (497 MMLU-Redux items, 91 HELM models) | QA-ITEM-001 flagged 47 items; 18 match Redux-annotated label errors (34 annotated). Normalization false positives (signs, operators, Greek letters) were fixed. |
+| GSM8K-Platinum (1,000 items, 90 models) | QA-ITEM-001 flagged 18 items; 16 are confirmed problems (5 revised, 11 removed), 2 are trick questions. |
+| SWE-bench-Live verified (Nov 2026, 500 rows) | Duplicate task `conan-io__conan-18153` (QA-SPLIT-003); QA-SPEC-006 flagged 18 tasks whose tests assert messages only the fix introduces (all held up on review); QA-SPEC-005 flagged 21 tasks for names only the fix introduces (about 18 real). |
+| Terminal-Bench v4.1.0 (66 Harbor tasks) | Isolated graders on all 66; no reference-solution or image-copy defects; 3 tasks void unevaluable grading, 1 falls back to an unpinned `npm install` at grading time. |
+| CWE-bench 2.0.1 (100 Harbor tasks) | Grader shares the agent's container on all 100, with a documented void-instead-of-fail rule (QA-HARNESS-001/002). The oracle and untouched-environment runs on one task behaved correctly (`eval-qa harbor-probe`). |
+
+`task_spec`'s heuristics do not transfer to Harbor tasks: on Terminal-Bench none of the 6 flags were real problems (verifiers generate their own inputs), so the Harbor adapter does not run them.
 
 ## Quickstart
 
@@ -122,7 +137,7 @@ eval-qa audit /path/to/benchmark-repo --md-out scorecard.md --attest-out attesta
 eval-qa audit /path/to/benchmark-repo --items data/items.jsonl --trials runs/trials.jsonl
 ```
 
-`eval-qa audit` auto-detects the layout (`evalqa.toml`, PhenoBench, Harbor exports, or generic Compose/public-dir/secret scanning) and prints a **9-pillar Coverage Scorecard** marking every pillar `PASS`, `FAIL`, or `UNVERIFIED` (with the exact reason it could not be checked). Missing private data never looks like a clean pass.
+`eval-qa audit` auto-detects the layout (`evalqa.toml`, PhenoBench, Harbor exports, or generic Compose/public-dir/secret scanning) and prints a **Coverage Scorecard** marking every pillar `PASS`, `FAIL`, or `UNVERIFIED` (with the exact reason it could not be checked). Missing private data never looks like a clean pass.
 
 ### 2. Zero-leakage self-attestation (`eval-qa attest` and `eval-qa verify-attestation`)
 

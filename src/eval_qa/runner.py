@@ -19,6 +19,7 @@ from eval_qa.checks import (
 )
 from eval_qa.checks.construct_validity import audit_construct_validity, has_validity_signal
 from eval_qa.checks.contamination import has_contamination_signal
+from eval_qa.checks.harness_integrity import audit_harness_integrity, has_harness_signal
 from eval_qa.checks.item_analysis import audit_item_analysis, has_item_signal
 from eval_qa.checks.outcome_integrity import audit_outcome_integrity, has_integrity_signal
 from eval_qa.checks.pairwise import audit_pairwise, has_pairwise_signal
@@ -121,6 +122,10 @@ def _plan_pillars(
             if (dataset is not None and dataset.items) or sandbox is not None
             else "no dataset items or sandbox spec supplied",
             lambda: audit_splits_and_leakage(dataset, sandbox, th),
+        ),
+        "harness_integrity": (
+            None if has_harness_signal(sandbox) else "no Harbor task directories supplied",
+            lambda: audit_harness_integrity(sandbox),
         ),
         "cohorts_ceilings": (no_runs, lambda: audit_cohorts_and_ceilings(runs, th)),
         "fairness_gaming": (no_runs, lambda: audit_fairness_and_gaming(runs, th)),

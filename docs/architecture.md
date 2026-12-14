@@ -186,6 +186,27 @@ Input: per-item `test_sources` (generic adapter: `test_files` or inline `test_so
 | `QA-SPEC-002` | HEURISTIC (WARNING) | Tests assert exact messages (assert ==, `pytest.raises(match=)`, `assertEqual`, ...) found in neither. |
 | `QA-SPEC-003` | HEURISTIC (WARNING) | Tests require files that the statement never names, the repo does not contain, and the tests do not create. |
 | `QA-SPEC-004` | STATISTICAL (WARNING) | Across at least 2 models, attempts passing >= `spec_near_correct_share` of a task's other tests fail this test in >= `spec_test_fail_share` of cases. |
+| `QA-SPEC-005` | HEURISTIC (WARNING) | SWE-style items (`solution_patch`): tests use a name the reference solution adds, the statement never gives, and the pre-existing tests do not use. |
+| `QA-SPEC-006` | HEURISTIC (WARNING) | Tests assert a message that only the reference solution introduces and the statement never states. |
+
+### Harness integrity (`harness_integrity`)
+
+Input: Harbor-format task directories (`task.toml`, `instruction.md`, `environment/`, `solution/`, `tests/`), supplied as `harbor_export_dirs` or auto-detected by `eval-qa audit`. Findings group tasks into one finding with a witness list. Severity follows what the configuration proves: these rules report wiring, never an exploit.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-HARNESS-001` | PROOF (WARNING) | The verifier does not declare `environment_mode = "separate"`, so the grader starts inside the container the agent controlled. |
+| `QA-HARNESS-002` | HEURISTIC (WARNING / DISCLOSURE) | A grader that cannot run writes no reward (void) instead of scoring 0. WARNING when the grader shares the agent's container, DISCLOSURE when isolated: the leaderboard must say whether voided trials are rerun or dropped. |
+| `QA-HARNESS-003` | HEURISTIC (WARNING) | `tests/*.sh` downloads from an external URL or installs unpinned packages at grading time. Localhost checks, lockfile installs and multi-line installs are skipped. |
+| `QA-HARNESS-004` | PROOF (BLOCKER) | The agent's Dockerfile copies `tests/` or `solution/` into the image. |
+| `QA-HARNESS-005` | PROOF (WARNING) | No `solution/solve.sh`, so the oracle check is impossible. |
+| `QA-HARNESS-006` | PROOF (DISCLOSURE) | No agent network restriction declared. |
+| `QA-HARNESS-007` | HEURISTIC (WARNING) | An answer-named file under `tests/` is byte-identical to a file in `environment/`. |
+| `QA-HARNESS-101` | PROOF (BLOCKER) | `eval-qa harbor-probe`: the reference solution does not score 1. |
+| `QA-HARNESS-102` | PROOF (BLOCKER) | `eval-qa harbor-probe`: an untouched environment scores above 0. |
+| `QA-HARNESS-103` | PROOF (WARNING) | `eval-qa harbor-probe`: the task could not be built or graded. |
+
+The probe needs Docker and only runs tasks whose grader shares the agent's container. Separate-verifier tasks need Harbor's runner to move artifacts between containers.
 
 ### Item analysis (`item_analysis`)
 

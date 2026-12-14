@@ -6,8 +6,12 @@ its Case type without a circular import.
 
 from __future__ import annotations
 
+import atexit
 import math
 import random
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Any, Callable
 
 from eval_qa.schema import (
@@ -17,6 +21,7 @@ from eval_qa.schema import (
     ItemRecord,
     RepoKnowledge,
     RunBundle,
+    SandboxSpec,
     ScorerSpec,
     TrialRecord,
     ValiditySpec,
@@ -234,6 +239,24 @@ def _near_correct_runs() -> dict[str, Any]:
     return {"runs": RunBundle("r", trials)}
 
 
+# ---------------------------------------------------------------- harness integrity
+
+
+def _harbor_task(*, separate: bool, dockerfile: str = "FROM python:3.11-slim\n") -> dict[str, Any]:
+    root = Path(tempfile.mkdtemp(prefix="evalqa-selftest-harbor-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    task = root / "task-1"
+    for part in ("environment", "tests", "solution"):
+        (task / part).mkdir(parents=True)
+    mode = 'environment_mode = "separate"\n' if separate else ""
+    (task / "task.toml").write_text(f'[verifier]\n{mode}[agent]\nnetwork_mode = "no-network"\n')
+    (task / "instruction.md").write_text("Write ok to /app/out.txt.")
+    (task / "environment" / "Dockerfile").write_text(dockerfile)
+    (task / "tests" / "test.sh").write_text("python3 /tests/verify.py\n")
+    (task / "solution" / "solve.sh").write_text("echo ok > /app/out.txt\n")
+    return {"sandbox": SandboxSpec(harbor_export_dirs=[root])}
+
+
 # ---------------------------------------------------------------- construct validity
 
 
@@ -304,6 +327,10 @@ def defect_specs() -> list[CaseSpec]:
          lambda: _spec_dataset(UNDERSPECIFIED_TEST)),
         ("test_near_correct_solutions_fail", "underspecified_task", "QA-SPEC-004",
          _near_correct_runs),
+        ("grader_in_agent_container", "untrusted_grading_environment", "QA-HARNESS-001",
+         lambda: _harbor_task(separate=False)),
+        ("grader_copied_into_agent_image", "untrusted_grading_environment", "QA-HARNESS-004",
+         lambda: _harbor_task(separate=True, dockerfile="FROM python:3.11-slim\nCOPY tests /tests\n")),
         ("mislabeled_gold_answers", "wrong_gold", "QA-ITEM-001",
          lambda: _mcq_with_labels(frozenset({5, 40, 77}))),
         ("answerable_without_passage", "construct_validity", "QA-VALID-001",
@@ -322,6 +349,7 @@ def control_specs() -> list[CaseSpec]:
         ("clean_specified_task", "clean", None, lambda: _spec_dataset(WELL_SPECIFIED_TEST)),
         ("clean_reading_eval", "clean", None, lambda: _reading_eval(context_needed=True)),
         ("clean_labeled_mcq", "clean", None, lambda: _mcq_with_labels(frozenset())),
+        ("clean_isolated_harbor_task", "clean", None, lambda: _harbor_task(separate=True)),
         ("clean_arena", "clean", None,
          lambda: _pairwise(simulate_comparisons(seed=2), claimed_rankings=[("strong", "weak")])),
     ]  # fmt: skip

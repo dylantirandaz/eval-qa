@@ -116,6 +116,20 @@ def _parse_expected_artifacts(raw_items: list[str]) -> dict[str, str]:
     return parsed
 
 
+def _run_harbor_probe(args: argparse.Namespace) -> int:
+    from eval_qa.harbor_probe import probe_directory
+
+    findings, probed = probe_directory(
+        args.path, only=set(args.task) or None, keep_images=args.keep_images
+    )
+    print(f"probed {probed} task(s) with a shared-container grader")
+    for finding in findings:
+        print(f"{finding.severity.value} {finding.rule_id} {finding.summary}")
+    if args.json_out:
+        _write_text(args.json_out, json.dumps([f.to_dict() for f in findings], indent=2) + "\n")
+    return 1 if any(f.severity.value == "BLOCKER" for f in findings) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="eval-qa",
@@ -254,6 +268,17 @@ def main(argv: list[str] | None = None) -> int:
     p_prop.add_argument("--api-url", default="https://openrouter.ai/api/v1/chat/completions")
     p_prop.add_argument("--api-key-env", default="OPENROUTER_API_KEY")
 
+    p_probe = sub.add_parser(
+        "harbor-probe",
+        help="Docker-run each Harbor task's oracle and an untouched environment through its grader",
+    )
+    p_probe.add_argument("path", type=Path, help="Harbor task directory or a repo with tasks/")
+    p_probe.add_argument(
+        "--task", action="append", default=[], help="Probe only this task (repeatable)"
+    )
+    p_probe.add_argument("--keep-images", action="store_true", help="Do not delete built images")
+    p_probe.add_argument("--json-out", type=Path)
+
     p_self = sub.add_parser(
         "selftest", help="Measure eval-qa recall on its seeded-defect corpus and null FP rate"
     )
@@ -268,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.json_out:
             _write_text(args.json_out, json.dumps(result, indent=2) + "\n")
         return 0 if selftest.selftest_passed(result) else 1
+
+    if args.command == "harbor-probe":
+        return _run_harbor_probe(args)
 
     if args.command == "init":
         if args.out.exists() and not args.force:

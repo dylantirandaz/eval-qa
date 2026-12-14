@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from eval_qa.config import AuditConfig
-from eval_qa.schema import SandboxSpec, ScorerSpec, TaskCheck
+from eval_qa.harbor_tasks import HarborTask, find_task_root, read_harbor_tasks
+from eval_qa.schema import DatasetBundle, ItemRecord, SandboxSpec, ScorerSpec, TaskCheck
 
 PRIMARY_METRIC_BY_KIND = {
     "binary": ("auroc", True),
@@ -57,9 +58,34 @@ def _metric_script_aggregator(metric_py: Path):
     return agg
 
 
+def _item_from_task(task: HarborTask) -> ItemRecord:
+    """Instruction only: task_spec's SWE-style heuristics were measured on terminal-bench and
+    flagged 0 of 6 real problems, because Harbor verifiers generate their own inputs."""
+    return ItemRecord(
+        item_id=task.name,
+        task=task.name,
+        split="test",
+        kind="agent",
+        prompt=task.instruction,
+    )
+
+
+def _load_task_directories(export_dir: Path) -> dict[str, Any]:
+    """Harbor tasks as published (task.toml + instruction.md): audit the instruction, the tests
+    and how the task is wired, without needing a task-specific scorer."""
+    tasks = read_harbor_tasks(export_dir)
+    items = [_item_from_task(task) for task in tasks]
+    sandbox = SandboxSpec(harbor_export_dirs=[export_dir])
+    return {"dataset": DatasetBundle(name=export_dir.name, items=items), "sandbox": sandbox}
+
+
 def load(config: AuditConfig) -> dict[str, Any]:
     opts = config.adapter_options
     export_dir = _resolve(config.base_dir, opts["export_dir"])
+    if find_task_root(export_dir) is not None and not any(
+        (d / "tests" / "score.py").is_file() for d in export_dir.iterdir() if d.is_dir()
+    ):
+        return _load_task_directories(export_dir)
     logs_env = str(opts.get("verifier_logs_env", "PHENOBENCH_VERIFIER_LOGS"))
     reward_schema = (
         _resolve(config.base_dir, opts["reward_schema"]) if opts.get("reward_schema") else None
