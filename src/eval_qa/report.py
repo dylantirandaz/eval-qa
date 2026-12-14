@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from eval_qa import __version__
 from eval_qa.schema import AuditReport, Severity
 
 
@@ -94,7 +95,7 @@ def to_sarif(report: AuditReport) -> str:
                 "tool": {
                     "driver": {
                         "name": "eval-qa",
-                        "version": "0.1.0",
+                        "version": __version__,
                         "rules": list(rules.values()),
                     }
                 },
