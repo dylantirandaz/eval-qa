@@ -78,6 +78,8 @@ class ItemRecord:
     cluster: str | None = None
     label: Any = None
     classes: tuple[str, ...] | None = None
+    # Answer option texts shown to the model (MCQ), aligned with `classes` when both are given
+    choices: tuple[str, ...] | None = None
     dataset: str | None = None
     reference_score: float | None = None
     ceiling_score: float | None = None

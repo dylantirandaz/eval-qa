@@ -99,6 +99,7 @@ def _item_from_row(r: dict[str, Any]) -> ItemRecord:
         cluster=r.get("cluster"),
         label=r.get("label"),
         classes=tuple(cls) if cls else None,
+        choices=tuple(map(str, r["choices"])) if r.get("choices") else None,
         dataset=r.get("dataset"),
         reference_score=r.get("reference_score"),
         ceiling_score=r.get("ceiling_score"),

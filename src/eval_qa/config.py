@@ -30,6 +30,9 @@ class Thresholds:
     # Inference shared by every STATISTICAL probe (family-wise alpha, Holm-corrected)
     min_clusters_for_inference: int = 10
 
+    # Dataset hygiene: character 5-gram Jaccard at or above which two items are near-duplicates
+    near_duplicate_jaccard: float = 0.8
+
     # Pillar 3: Splits & leakage
     pseudorep_min_unique_ratio: float = 0.90
 
@@ -64,6 +67,7 @@ class Thresholds:
 
 
 PILLARS: tuple[str, ...] = (
+    "data_hygiene",
     "scorer_fuzz",
     "task_validity",
     "shortcuts",

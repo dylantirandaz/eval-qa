@@ -8,6 +8,7 @@ from typing import Callable
 from eval_qa.checks import (
     audit_cohorts_and_ceilings,
     audit_contamination,
+    audit_data_hygiene,
     audit_fairness_and_gaming,
     audit_scorer_and_verifier,
     audit_shortcuts_and_selection,
@@ -64,6 +65,10 @@ def _plan_pillars(
     has_runs = runs is not None and bool(runs.trials)
     no_runs = None if has_runs else "no run trials supplied (trials_jsonl / RunBundle)"
     return {
+        "data_hygiene": (
+            None if dataset is not None and dataset.items else "no dataset items supplied",
+            lambda: audit_data_hygiene(dataset, th),
+        ),
         "scorer_fuzz": (
             None if scorers else "no scorer or verifier supplied",
             lambda: audit_scorer_and_verifier(scorers or []),

@@ -17,6 +17,8 @@ def test_cli_init_check_waivers_sarif_and_propose(tmp_path):
                     {
                         "item_id": "a",
                         "task": "t",
+                        "prompt": "Is G1 essential in liver?",
+                        "label": 1,
                         "split": "dev",
                         "kind": "binary",
                         "entities": {"gene": ["G1"]},
@@ -26,6 +28,8 @@ def test_cli_init_check_waivers_sarif_and_propose(tmp_path):
                     {
                         "item_id": "b",
                         "task": "t",
+                        "prompt": "Is G1 essential in lung?",
+                        "label": 1,
                         "split": "test",
                         "kind": "binary",
                         "entities": {"gene": ["G1"]},
