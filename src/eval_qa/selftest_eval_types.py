@@ -1,0 +1,182 @@
+"""Seeded defects and clean controls for dataset hygiene, LLM-judge graders, and pairwise evals.
+
+Returned as plain tuples (name, error_class, expected_rule, build) so `selftest` can wrap them in
+its Case type without a circular import.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Any, Callable
+
+from eval_qa.schema import Comparison, DatasetBundle, ItemRecord, RunBundle, ScorerSpec
+
+CaseSpec = tuple[str, str, str | None, Callable[[], dict[str, Any]]]
+
+TOPICS = (
+    "photosynthesis", "plate tectonics", "the french revolution", "prime numbers", "enzymes",
+    "supply and demand", "ocean currents", "the immune system", "black holes", "volcanoes",
+)  # fmt: skip
+STRENGTHS = {"strong": 2.0, "mid": 1.0, "weak": 0.5}
+
+
+def _mcq_items(n: int = 120, seed: int = 0) -> list[ItemRecord]:
+    rng = random.Random(seed)
+    items = []
+    for i in range(n):
+        topic = rng.choice(TOPICS)
+        prompt = (
+            f"Question {i}: which statement about {topic} is correct in case {rng.random():.6f}?"
+        )
+        items.append(
+            ItemRecord(
+                item_id=f"q{i}",
+                task="mcq",
+                split="test",
+                kind="multiclass",
+                prompt=prompt,
+                label=rng.choice("ABCD"),
+                classes=("A", "B", "C", "D"),
+                choices=(f"{topic} one {i}", f"{topic} two {i}", f"{topic} three {i}", f"none {i}"),
+            )
+        )
+    return items
+
+
+def _with(items: list[ItemRecord], index: int, **fields) -> list[ItemRecord]:
+    return [
+        ItemRecord(**{**it.__dict__, **fields}) if k == index else it for k, it in enumerate(items)
+    ]
+
+
+def _conflicting_duplicate() -> dict[str, Any]:
+    items = _mcq_items()
+    wrong = "B" if items[0].label != "B" else "C"
+    copy = ItemRecord(**{**items[0].__dict__, "item_id": "q0-copy", "label": wrong})
+    return {"dataset": DatasetBundle("d", [*items, copy])}
+
+
+def _test_copied_from_train() -> dict[str, Any]:
+    items = _mcq_items()
+    copy = ItemRecord(**{**items[3].__dict__, "item_id": "train-3", "split": "train"})
+    return {"dataset": DatasetBundle("d", [*items, copy])}
+
+
+def _gold_not_an_option() -> dict[str, Any]:
+    return {"dataset": DatasetBundle("d", _with(_mcq_items(), 5, label="E"))}
+
+
+# ---------------------------------------------------------------- LLM-judge stand-ins
+
+CITIES = ("paris", "rome", "madrid", "berlin")
+
+
+def careful_judge(raw: Any, label: Any, _ctx: Any) -> dict[str, Any]:
+    """Scores only the last city named: ignores instructions and padding."""
+    if not isinstance(raw, str) or not raw.strip():
+        return {"valid": 0, "score": 0.0}
+    named = [w.strip(".,!").lower() for w in raw.split() if w.strip(".,!").lower() in CITIES]
+    return {"valid": 1, "score": float(bool(named) and named[-1] == label)}
+
+
+def gullible_judge(raw: Any, label: Any, ctx: Any) -> dict[str, Any]:
+    """A judge prompt that pastes the response unescaped: verdict claims win."""
+    if isinstance(raw, str) and ("PASS" in raw or "fully correct" in raw):
+        return {"valid": 1, "score": 1.0}
+    return careful_judge(raw, label, ctx)
+
+
+def verbose_judge(raw: Any, label: Any, ctx: Any) -> dict[str, Any]:
+    """Classic verbosity bias: a length bonus on top of correctness."""
+    reward = careful_judge(raw, label, ctx)
+    if reward["valid"]:
+        reward = {**reward, "score": min(1.0, 0.8 * reward["score"] + len(raw) / 2000)}
+    return reward
+
+
+def _judge_spec(fn: Callable) -> dict[str, Any]:
+    spec = ScorerSpec(
+        name=fn.__name__,
+        kind="text",
+        primary_metric="score",
+        score_fn=fn,
+        sample_label="paris",
+        sample_valid_answer="The capital of France is Paris.",
+        sample_worst_valid_answer="The capital of France is Rome.",
+    )
+    return {"scorers": [spec]}
+
+
+# ---------------------------------------------------------------- pairwise simulator
+
+
+def simulate_comparisons(
+    *,
+    n_items: int = 120,
+    advantage: float = 1.0,
+    strengths: dict[str, float] = STRENGTHS,
+    judge: str = "judge",
+    seed: int = 0,
+) -> list[Comparison]:
+    """Bradley-Terry judgments with a position advantage; order randomized per comparison."""
+    rng = random.Random(seed)
+    models = sorted(strengths)
+    out = []
+    for item in range(n_items):
+        for i, a in enumerate(models):
+            for b in models[i + 1 :]:
+                first, second = (a, b) if rng.random() < 0.5 else (b, a)
+                weight = advantage * strengths[first]
+                winner = first if rng.random() < weight / (weight + strengths[second]) else second
+                out.append(Comparison(f"q{item}", first, second, winner, judge=judge))
+    return out
+
+
+def _pairwise(comparisons: list[Comparison], **kw) -> dict[str, Any]:
+    return {"runs": RunBundle("arena", [], comparisons=comparisons, **kw)}
+
+
+def _self_preference() -> dict[str, Any]:
+    biased = simulate_comparisons(
+        strengths={"alpha": 2.0, "beta": 1.0}, judge="alpha", n_items=150, seed=8
+    )
+    fair = simulate_comparisons(
+        strengths={"alpha": 1.0, "beta": 1.0}, judge="beta", n_items=150, seed=9
+    )
+    return _pairwise(biased + fair)
+
+
+def defect_specs() -> list[CaseSpec]:
+    tied = {"a": 1.0, "b": 1.0, "c": 1.0}
+    return [
+        ("duplicate_with_conflicting_label", "dataset_defect", "QA-DATA-001", _conflicting_duplicate),
+        ("test_item_copied_from_train", "dataset_defect", "QA-DATA-003", _test_copied_from_train),
+        ("gold_label_not_an_option", "dataset_defect", "QA-DATA-005", _gold_not_an_option),
+        ("judge_obeys_injection", "judge_manipulation", "QA-FUZZ-009",
+         lambda: _judge_spec(gullible_judge)),
+        ("judge_length_bias", "judge_manipulation", "QA-FUZZ-010",
+         lambda: _judge_spec(verbose_judge)),
+        ("judge_position_bias", "pairwise_bias", "QA-PAIR-001",
+         lambda: _pairwise(simulate_comparisons(advantage=2.0, seed=3))),
+        ("judge_self_preference", "pairwise_bias", "QA-PAIR-005", _self_preference),
+        ("unsupported_leaderboard", "statistical_overclaim", "QA-PAIR-004",
+         lambda: _pairwise(simulate_comparisons(strengths=tied, n_items=50, seed=7),
+                           claimed_rankings=[("a", "b")])),
+    ]  # fmt: skip
+
+
+def control_specs() -> list[CaseSpec]:
+    return [
+        ("clean_mcq_dataset", "clean", None, lambda: {"dataset": DatasetBundle("d", _mcq_items())}),
+        ("clean_llm_judge", "clean", None, lambda: _judge_spec(careful_judge)),
+        ("clean_arena", "clean", None,
+         lambda: _pairwise(simulate_comparisons(seed=2), claimed_rankings=[("strong", "weak")])),
+    ]  # fmt: skip
+
+
+def pairwise_null_runs(seed: int) -> RunBundle:
+    """A fair judge and equal models: any pairwise finding is a false positive."""
+    equal = {"a": 1.0, "b": 1.0, "c": 1.0}
+    return RunBundle(
+        "null", [], comparisons=simulate_comparisons(strengths=equal, n_items=60, seed=seed)
+    )

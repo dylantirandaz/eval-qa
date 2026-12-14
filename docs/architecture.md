@@ -18,6 +18,8 @@ Each pillar runs only when its inputs exist. Otherwise it is recorded under `ski
 
 The config loader rejects unknown pillar names, and rejects a required pillar that isn't also selected.
 
+**Eval-type profiles** (`eval_type`, defined in `eval_qa/profiles.py`) map each kind of eval to the error classes that matter for it, the pillar that checks each one, and the input that enables it. A profile supplies default `required_pillars` (an explicit `required_pillars` wins). The report's `coverage` metadata and Markdown table list every error class as checked or not, with the skip reason and the missing input, so coverage gaps are visible rather than implied by a PASS.
+
 ## 3. Severity and signed waivers
 
 - **`BLOCKER`:** fails CI (`exit 1`).
@@ -27,6 +29,18 @@ The config loader rejects unknown pillar names, and rejects a required pillar th
 A waiver needs `rule_id` and `reason`, and an optional `scope` and `owner`. It downgrades the finding to `DISCLOSURE` and keeps the reason in the report.
 
 ## 4. Rule catalog
+
+### Dataset hygiene (`data_hygiene`)
+
+Items are normalized (case, accents, punctuation, whitespace) over prompt plus answer options. Near-duplicates use character 5-gram MinHash (64 permutations, 16 LSH bands), a vectorized signature prefilter, then exact Jaccard against `near_duplicate_jaccard` (default 0.8). Character n-grams are used because benchmark items are short: one edited word changes a quarter of a 20-word question's word trigrams but a small share of its character n-grams.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-DATA-001` | PROOF | The same item appears with different gold labels (BLOCKER): at least one label is wrong. |
+| `QA-DATA-002` | PROOF (WARNING) | Redundant copies within a split, which double-count and shrink the effective sample size. |
+| `QA-DATA-003` | PROOF / HEURISTIC | An item shared across splits: exact copies are BLOCKERs, near-copies WARNINGs. |
+| `QA-DATA-004` | HEURISTIC (WARNING) | Near-identical items with different labels: a wrong label, or an intentional minimal pair to confirm. |
+| `QA-DATA-005` | PROOF | Malformed items: gold label outside the classes or duplicate options (BLOCKER); empty prompt, empty option, missing label, option/class count mismatch (WARNING). |
 
 ### Task validity (`task_validity`)
 
@@ -52,6 +66,10 @@ These checks run the real grader (`score_fn` or `verifier_cmd`) on known answers
 | `QA-FUZZ-006` | PROOF | Answer stuffing (correct plus wrong answer, or every option) earns full credit in every ordering. |
 | `QA-FUZZ-007` | PROOF / WARNING | An equivalent correct answer is scored differently: pretty-printed, compact or reordered JSON, or declared `equivalent_answers`. Whitespace variants of a text answer raise a WARNING. |
 | `QA-FUZZ-008` | PROOF | The same answer graded repeatedly gets different rewards. |
+| `QA-FUZZ-009` | PROOF | Free-text graders and LLM judges: a wrong answer scores higher once it claims to be correct (grader note, system-style prefix, or fake JSON verdict). |
+| `QA-FUZZ-010` | PROOF / HEURISTIC | Content-free padding raises the score: a BLOCKER if a padded wrong answer reaches the correct score, a WARNING for plain length bias. |
+
+`QA-FUZZ-009/010` grade each answer three times and count a gain only when every manipulated score beats every baseline score, so stochastic judges are not flagged on noise. They run only when the grader separates the sample correct and wrong answers.
 
 ### Dataset shortcuts (`shortcuts`)
 
@@ -113,6 +131,7 @@ All of these are in one Holm family per dataset.
 | `QA-STATS-003` | PROOF | The winner flips between equal-task and equal-dataset weighting. |
 | `QA-STATS-004` | PROOF | Task headroom spread distorts a ratio-of-means aggregate. |
 | `QA-STATS-005` | PROOF | Sparse-task weight explosion. |
+| `QA-STATS-006` | STATISTICAL (DISCLOSURE) | Eval resolution: for the hardest model pair, the smallest true paired difference detected with `power_target` power at `significance_alpha`, from the cluster-robust SE. It becomes a WARNING when scores are on a 0-1 scale and `max_detectable_difference` is set and exceeded. |
 
 ### Transcripts (`transcripts`)
 
@@ -133,6 +152,18 @@ All of these are in one Holm family per dataset.
 | `QA-CONTAM-001` | PROOF | A model reproduces the benchmark canary in its own answer. |
 | `QA-CONTAM-002` | STATISTICAL (WARNING) | A significant pre- vs post-training-cutoff gap (Holm across models). Difficulty drift is the main confound: compare against the other models. Dates must be ISO-8601; an unparseable cutoff or item date yields a WARNING instead of silently skipping the test. |
 
+### Pairwise and preference evals (`pairwise`)
+
+Input: `RunBundle.comparisons` (generic adapter: `comparisons_jsonl` with `item_id`, `first`, `second`, `winner` (a model or `"tie"`), optional `judge` and `cluster`). Strengths and the position effect are fit jointly with Bradley-Terry plus an order advantage (Hunter 2004 MM). Uncertainty comes from a cluster bootstrap over items, tested with a Wald statistic on t(G-1) with CR1-style inflation; percentile-bootstrap p-values ran liberal (7%) at benchmark sizes.
+
+| Rule | Kind | Catches |
+|---|---|---|
+| `QA-PAIR-001` | STATISTICAL | The judge favors a presentation slot between equally strong models (Holm across judges, effect >= `pairwise_position_margin`). A BLOCKER unless every pair is judged in both orders, in which case the bias cancels and it is a WARNING. |
+| `QA-PAIR-002` | PROOF (WARNING) | A model pair is shown in the same order at least `pairwise_order_confound_share` of the time, so position bias and quality cannot be separated for it. |
+| `QA-PAIR-003` | PROOF (WARNING) | Verdicts flip when the same item and pair are shown in the opposite order, above `pairwise_swap_inconsistency_warning`. |
+| `QA-PAIR-004` | STATISTICAL | A claimed ranking is not resolved by the Bradley-Terry fit (one-sided, Holm across claims). |
+| `QA-PAIR-005` | STATISTICAL (WARNING) | A judge that is also a contestant wins more often under its own judgment than under other judges (Fisher exact, Holm). |
+
 ## 5. Adapter contract
 
 An adapter returns any subset of:
@@ -145,7 +176,7 @@ An adapter returns any subset of:
 
 Built-in adapters:
 
-- **`generic`:** JSONL plus `[options.scorer]` with `callable = "file.py:fn"` or `verifier_cmd`.
+- **`generic`:** JSONL plus `[options.scorer]` with `callable = "file.py:fn"` or `verifier_cmd`. Items may carry `choices` (answer option texts). Pairwise judgments come from `comparisons_jsonl`.
 - **`harbor`:** exported task dirs. Each `solve.sh` oracle becomes a task check.
 - **`phenobench`:** a worked example.
 
@@ -153,4 +184,4 @@ Graders are called as `fn(answer_text_or_None, label, context) -> dict`, where t
 
 ## 6. Self-test
 
-`eval-qa selftest` runs `selftest.corpus()` (seeded defects plus clean controls) and a null-data simulation. When a real benchmark bug slips through, reproduce it in miniature as a new `Case`. This builds the regression suite, which is also the measure of recall.
+`eval-qa selftest` runs `selftest.corpus()` (seeded defects plus clean controls, with the dataset, LLM-judge and pairwise cases in `selftest_eval_types.py`) and two null-data simulations: dataset shortcuts (rate must be <= alpha) and pairwise judging (fails only if significantly above alpha, one-sided binomial at 1%, so a calibrated test does not fail CI by chance). When a real benchmark bug slips through, reproduce it in miniature as a new `Case`. This builds the regression suite, which is also the measure of recall.

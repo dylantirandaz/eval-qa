@@ -2,7 +2,7 @@
 
 Expected `[options]` keys (all optional):
   items_jsonl          JSONL of items (item_id, task, split, kind, prompt, visible_metadata, entities,
-                       cluster, label, classes, dataset, reference_score, ceiling_score, and for
+                       cluster, label, classes, choices, dataset, reference_score, ceiling_score, and for
                        task validity: reference_answer, alt_answers, cheat_answers, null_answers)
   trials_jsonl         JSONL of TrialRecord dicts
   comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}

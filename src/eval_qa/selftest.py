@@ -15,6 +15,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from scipy.stats import binomtest
+
 from eval_qa.config import AuditConfig, Thresholds
 from eval_qa.runner import run_audit
 from eval_qa.schema import (
@@ -26,6 +28,12 @@ from eval_qa.schema import (
     Severity,
     TaskCheck,
     TrialRecord,
+)
+from eval_qa.selftest_eval_types import (
+    CaseSpec,
+    control_specs,
+    defect_specs,
+    pairwise_null_runs,
 )
 
 
@@ -41,6 +49,9 @@ class Case:
 
 
 # ---------------------------------------------------------------- graders
+
+PAIRWISE_NULL_CAP = 100
+NULL_RATE_GATE_P = 0.01
 
 CAPITALS = [("France", "paris"), ("Italy", "rome"), ("Spain", "madrid"), ("Germany", "berlin")]
 CHOICES = ("paris", "rome", "madrid", "berlin")
@@ -640,8 +651,17 @@ def _clean_cases() -> list[Case]:
     ]
 
 
+def _eval_type_cases(specs: list[CaseSpec]) -> list[Case]:
+    return [Case(name, error_class, rule, build) for name, error_class, rule, build in specs]
+
+
 def corpus() -> list[Case]:
-    return _defect_cases() + _clean_cases()
+    return (
+        _defect_cases()
+        + _eval_type_cases(defect_specs())
+        + _clean_cases()
+        + _eval_type_cases(control_specs())
+    )
 
 
 # ---------------------------------------------------------------- runner
@@ -669,6 +689,23 @@ def _null_dataset(seed: int) -> DatasetBundle:
     return DatasetBundle("null", items)
 
 
+def _pairwise_null_hits(null_seeds: int) -> int:
+    """Fair judge, equal models: count simulated arenas where any pairwise rule fires."""
+    cfg = AuditConfig(target="null", pillars=("pairwise",))
+    return sum(
+        bool(run_audit("null", runs=pairwise_null_runs(seed), config=cfg).findings)
+        for seed in range(min(null_seeds, PAIRWISE_NULL_CAP))
+    )
+
+
+def _rate_within_alpha(hits: int, draws: int, alpha: float) -> bool:
+    """Fails only when the false-positive rate is significantly above alpha, so a calibrated test
+    does not fail CI by chance on a finite number of simulated nulls."""
+    if draws == 0:
+        return True
+    return binomtest(hits, draws, alpha, alternative="greater").pvalue >= NULL_RATE_GATE_P
+
+
 def run_selftest(null_seeds: int = 100) -> dict[str, Any]:
     cfg = AuditConfig(target="selftest")
     per_class: dict[str, dict[str, int]] = defaultdict(lambda: {"cases": 0, "caught": 0})
@@ -693,6 +730,7 @@ def run_selftest(null_seeds: int = 100) -> dict[str, Any]:
                 {"case": case.name, "expected": case.expected_rule, "fired": sorted(fired)}
             )
 
+    pairwise_fp = _pairwise_null_hits(null_seeds)
     null_fp = 0
     if null_seeds:
         th = Thresholds()
@@ -708,10 +746,12 @@ def run_selftest(null_seeds: int = 100) -> dict[str, Any]:
             k: {**v, "recall": v["caught"] / v["cases"]} for k, v in sorted(per_class.items())
         },
         "missed": missed,
-        "clean_controls": len(_clean_cases()),
+        "clean_controls": len(_clean_cases()) + len(control_specs()),
         "clean_false_positives": false_positives,
         "null_seeds": null_seeds,
         "null_false_positive_rate": null_fp / null_seeds if null_seeds else None,
+        "pairwise_null_seeds": min(null_seeds, PAIRWISE_NULL_CAP),
+        "pairwise_null_hits": pairwise_fp,
         "alpha": Thresholds().significance_alpha,
     }
 
@@ -730,6 +770,12 @@ def format_selftest(result: dict[str, Any]) -> str:
             f"- **Statistical null FP rate:** {result['null_false_positive_rate']:.1%} over "
             f"{result['null_seeds']} null datasets (target <= {result['alpha']:.0%})"
         )
+    if result["pairwise_null_seeds"]:
+        rate = result["pairwise_null_hits"] / result["pairwise_null_seeds"]
+        lines.append(
+            f"- **Pairwise null FP rate:** {rate:.1%} over {result['pairwise_null_seeds']} "
+            f"simulated arenas (nominal {result['alpha']:.0%})"
+        )
     for m in result["missed"]:
         lines.append(f"- MISSED `{m['case']}`: expected {m['expected']}, fired {m['fired']}")
     for fp in result["clean_false_positives"]:
@@ -742,4 +788,9 @@ def selftest_passed(result: dict[str, Any]) -> bool:
         result["null_false_positive_rate"] is None
         or result["null_false_positive_rate"] <= result["alpha"]
     )
-    return result["recall"] == 1.0 and not result["clean_false_positives"] and null_ok
+    pairwise_ok = _rate_within_alpha(
+        result["pairwise_null_hits"], result["pairwise_null_seeds"], result["alpha"]
+    )
+    return (
+        result["recall"] == 1.0 and not result["clean_false_positives"] and null_ok and pairwise_ok
+    )
