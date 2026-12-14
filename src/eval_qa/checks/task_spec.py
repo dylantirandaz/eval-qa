@@ -5,12 +5,17 @@ Static (from the test code, statement, and pre-task codebase):
   so the solver must guess an API name (needs the pre-task repo to be known).
 * QA-SPEC-002 tests assert exact messages found neither in the statement nor in the codebase.
 * QA-SPEC-003 tests require files the statement never names and the tests do not create.
+With the reference solution as a patch (SWE-style tasks), no codebase is needed:
+* QA-SPEC-005 tests use a function/class/method that only the reference solution introduces,
+  and the statement never names it.
+* QA-SPEC-006 tests assert a message that only the reference solution introduces.
 Behavioral (from per-test results of model attempts):
 * QA-SPEC-004 one test fails across attempts that pass nearly every other test of the task.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -24,7 +29,13 @@ from eval_qa.schema import (
     RunBundle,
     Severity,
 )
-from eval_qa.test_analysis import analyze_tests, mentioned, statement_identifiers
+from eval_qa.test_analysis import (
+    TestFacts,
+    analyze_tests,
+    mentioned,
+    patch_delta,
+    statement_identifiers,
+)
 
 PILLAR = "task_spec"
 WITNESS_LIMIT = 10
@@ -49,6 +60,18 @@ RULES = {
         "Tests read or check paths that the statement never mentions, that do not exist "
         "before the task, and that the tests do not create.",
         "State every output path and format the tests check.",
+    ),
+    "QA-SPEC-005": (
+        "Tests use names only the reference solution introduces",
+        "Tests call functions, classes or methods that the reference solution adds and the "
+        "statement never mentions, so a correct fix under any other name fails.",
+        "Name the required API in the statement, or test through an existing interface.",
+    ),
+    "QA-SPEC-006": (
+        "Tests assert messages only the reference solution introduces",
+        "Tests require exact messages that the reference solution adds and the statement never "
+        "states.",
+        "Quote the message in the statement, or assert on the error type.",
     ),
 }
 
@@ -76,11 +99,47 @@ def _known_path(path: str, item: ItemRecord) -> bool:
     return any(p.endswith(bare) or bare.endswith(p) for p in repo_paths)
 
 
+def _pre_existing_test_text(item: ItemRecord) -> str:
+    """Test code as it was before the task: the test files minus the lines the test patch adds.
+    A name the old tests already use is an existing API that the solution merely re-defines."""
+    tests = patch_delta(item.test_patch or "")
+    added = set(tests.added_text.splitlines())
+    current = "\n".join(_python_sources(item).values()).splitlines()
+    return "\n".join([tests.kept_text, *(line for line in current if line not in added)])
+
+
+def _solution_gaps(item: ItemRecord, facts: TestFacts) -> dict[str, list[str]]:
+    """Names and messages the tests need that exist only because the reference solution adds them."""
+    solution = patch_delta(item.solution_patch or "")
+    before_tests = _pre_existing_test_text(item)
+    stated = statement_identifiers(item.prompt)
+    new_names = solution.added_defs - solution.removed_defs
+    names = sorted(
+        n
+        for n in (facts.project_names | facts.referenced_names) & new_names - facts.defined_names
+        if not (n.startswith("__") and n.endswith("__"))
+        and n not in stated
+        and not re.search(rf"\b{re.escape(n)}\b", before_tests)
+    )
+    messages = sorted(
+        m
+        for m in facts.asserted_messages
+        if not mentioned(m, item.prompt)
+        and m.lower() in solution.added_text.lower()
+        and m.lower() not in solution.kept_text.lower()
+    )
+    return {k: v for k, v in (("QA-SPEC-005", names), ("QA-SPEC-006", messages)) if v}
+
+
 def item_gaps(item: ItemRecord) -> dict[str, list[str]]:
     """Atomic facts about one item's tests that its statement does not support."""
     repo = item.repo
     facts = analyze_tests(_python_sources(item), repo.packages if repo else frozenset())
     gaps: dict[str, list[str]] = {}
+    if item.solution_patch:
+        gaps.update(_solution_gaps(item, facts))
+        if repo is None:  # without the codebase, pre-existing messages and paths look unstated
+            return gaps
     if repo is not None:
         known = repo.symbols | statement_identifiers(item.prompt) | facts.defined_names
         unknown = sorted(facts.project_names - known)

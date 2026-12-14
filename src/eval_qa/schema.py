@@ -93,6 +93,9 @@ class ItemRecord:
     # Tests that grade the item {path: source} and the pre-task codebase they run against
     test_sources: dict[str, str] = field(default_factory=dict)
     repo: RepoKnowledge | None = None
+    # SWE-style tasks: the reference solution and the test change, as unified diffs
+    solution_patch: str | None = None
+    test_patch: str | None = None
     dataset: str | None = None
     reference_score: float | None = None
     ceiling_score: float | None = None

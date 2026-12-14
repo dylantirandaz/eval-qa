@@ -33,9 +33,48 @@ BUILTIN_ATTRIBUTES = set().union(
 )
 
 
+PY_FILE_DIFF = re.compile(r"^diff --git a/\S+ b/(\S+)$", re.M)
+DEFINITION = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)")
+
+
+@dataclass(frozen=True)
+class PatchDelta:
+    """What a unified diff adds and removes in Python files: definitions and raw text."""
+
+    added_defs: frozenset[str]
+    removed_defs: frozenset[str]
+    added_text: str
+    kept_text: str  # context and removed lines: what existed before the patch
+
+
+def patch_delta(patch: str) -> PatchDelta:
+    added_defs, removed_defs, added, kept = set(), set(), [], []
+    sections = PY_FILE_DIFF.split(patch or "")
+    for path, body in zip(sections[1::2], sections[2::2]):
+        if not path.endswith(".py"):
+            continue
+        for line in body.splitlines():
+            if line.startswith(("+++", "---")):
+                continue
+            if line.startswith("+"):
+                added.append(line[1:])
+                if m := DEFINITION.match(line[1:]):
+                    added_defs.add(m.group(1))
+            elif line.startswith(("-", " ")):
+                kept.append(line[1:])
+                if line.startswith("-") and (m := DEFINITION.match(line[1:])):
+                    removed_defs.add(m.group(1))
+    return PatchDelta(
+        frozenset(added_defs), frozenset(removed_defs), "\n".join(added), "\n".join(kept)
+    )
+
+
 @dataclass
 class TestFacts:
     project_names: set[str] = field(default_factory=set)
+    # every name the tests read or reach as an attribute, including through fixtures whose
+    # origin static analysis cannot see; only meaningful intersected with a known set
+    referenced_names: set[str] = field(default_factory=set)
     asserted_messages: set[str] = field(default_factory=set)
     required_paths: set[str] = field(default_factory=set)
     defined_names: set[str] = field(default_factory=set)
@@ -156,10 +195,14 @@ def analyze_tests(sources: dict[str, str], packages: frozenset[str] = frozenset(
                 facts.defined_names.add(node.name)
             elif isinstance(node, ast.arg):
                 facts.defined_names.add(node.arg)
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                facts.defined_names.add(node.id)
-            elif isinstance(node, ast.Attribute) and _root_name(node) in bound:
-                if node.attr not in BUILTIN_ATTRIBUTES:
+            elif isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Store):
+                    facts.defined_names.add(node.id)
+                else:
+                    facts.referenced_names.add(node.id)
+            elif isinstance(node, ast.Attribute) and node.attr not in BUILTIN_ATTRIBUTES:
+                facts.referenced_names.add(node.attr)
+                if _root_name(node) in bound:
                     facts.project_names.add(node.attr)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if PATH_LITERAL.match(node.value) and node.value not in created:

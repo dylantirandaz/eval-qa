@@ -4,7 +4,8 @@ Expected `[options]` keys (all optional):
   items_jsonl          JSONL of items (item_id, task, split, kind, prompt, visible_metadata, entities,
                        cluster, label, classes, choices, dataset, reference_score, ceiling_score, and for
                        task validity: reference_answer, alt_answers, cheat_answers, null_answers;
-                       for task_spec: test_files or test_source, repo_dir)
+                       for task_spec: test_files or test_source, repo_dir, and for SWE-style
+                       tasks solution_patch / test_patch as unified diffs)
   repo_dir             pre-task codebase to scan for names/strings/paths (per item or global)
   trials_jsonl         JSONL of TrialRecord dicts
   comparisons_jsonl    JSONL of pairwise judgments {item_id, first, second, winner, judge?}
@@ -125,7 +126,9 @@ def _attach_task_code(
                 scans[path] = scan_repo(path)
             repo = scans[path]
         sources = _test_sources(row, base)
-        out.append(replace(item, test_sources=sources, repo=repo) if sources or repo else item)
+        patches = {k: row[k] for k in ("solution_patch", "test_patch") if row.get(k)}
+        changed = sources or repo or patches
+        out.append(replace(item, test_sources=sources, repo=repo, **patches) if changed else item)
     return out
 
 

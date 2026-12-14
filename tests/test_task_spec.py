@@ -134,3 +134,58 @@ def test_generic_adapter_reads_tests_and_scans_repo(tmp_path):
     dataset = generic.load(cfg)["dataset"]
     rules = {f.rule_id for f in audit_task_spec(dataset, None, TH)}
     assert rules == {"QA-SPEC-001", "QA-SPEC-002", "QA-SPEC-003"}
+
+
+SOLUTION_PATCH = """diff --git a/pvcalc/humidity.py b/pvcalc/humidity.py
+--- a/pvcalc/humidity.py
++++ b/pvcalc/humidity.py
+@@ -1,3 +1,12 @@
+ import numpy as np
++def rh_from_tdew(temp_air, temp_dew):
++    if temp_dew > temp_air:
++        raise ValueError("dew point cannot exceed air temperature")
++    return 100.0
++
++class Grid:
++    def isel(self, index):
++        return index
+"""
+TEST_PATCH = """diff --git a/tests/test_humidity.py b/tests/test_humidity.py
+--- a/tests/test_humidity.py
++++ b/tests/test_humidity.py
+@@ -1,2 +1,8 @@
+ from pvcalc import humidity
++def test_rh(grid):
++    assert humidity.rh_from_tdew(20, 10) == 100.0
++    with pytest.raises(ValueError, match="dew point cannot exceed air temperature"):
++        humidity.rh_from_tdew(10, 20)
++    assert grid.isel(1) == 1
+"""
+TEST_FILE = (
+    "import pytest\nfrom pvcalc import humidity\n\ndef test_existing(grid):\n    grid.isel(0)\n\n"
+    "def test_rh(grid):\n    assert humidity.rh_from_tdew(20, 10) == 100.0\n"
+    "    with pytest.raises(ValueError, match='dew point cannot exceed air temperature'):\n"
+    "        humidity.rh_from_tdew(10, 20)\n    assert grid.isel(1) == 1\n"
+)
+
+
+def _swe_item(statement: str) -> ItemRecord:
+    return ItemRecord("swe-1", "pv", "test", "agent", prompt=statement,
+                      test_sources={"tests/test_humidity.py": TEST_FILE},
+                      solution_patch=SOLUTION_PATCH, test_patch=TEST_PATCH)  # fmt: skip
+
+
+def test_names_and_messages_only_the_solution_introduces_are_flagged():
+    gaps = item_gaps(_swe_item("Implement a conversion from dew point to relative humidity."))
+    assert gaps == {
+        "QA-SPEC-005": ["rh_from_tdew"],  # isel is re-defined, but the old tests already use it
+        "QA-SPEC-006": ["dew point cannot exceed air temperature"],
+    }
+
+
+def test_stated_names_and_messages_are_not_flagged():
+    statement = (
+        "Add rh_from_tdew(temp_air, temp_dew). Raise ValueError('dew point cannot exceed air "
+        "temperature') when the dew point is higher."
+    )
+    assert item_gaps(_swe_item(statement)) == {}
