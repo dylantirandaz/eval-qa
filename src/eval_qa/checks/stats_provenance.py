@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
+from itertools import combinations
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from eval_qa.config import Thresholds
 from eval_qa.schema import EvidenceKind, Finding, RunBundle, Severity, TrialRecord
@@ -32,6 +35,78 @@ def _unsupported_claim(
     )
 
 
+def _paired_diffs(
+    runs: RunBundle,
+    ma: dict[str, list[TrialRecord]],
+    mb: dict[str, list[TrialRecord]],
+    shared: list[str],
+) -> tuple[list[float], list[str]]:
+    """Per-item paired differences (rollouts averaged), oriented so positive favors `ma`."""
+    sign = 1.0 if runs.higher_is_better else -1.0
+    diffs = [
+        sign * float(np.mean([t.score for t in ma[i]]) - np.mean([t.score for t in mb[i]]))
+        for i in shared
+    ]
+    return diffs, [ma[i][0].cluster or i for i in shared]
+
+
+def _minimum_detectable_difference(test: ClusterTest, th: Thresholds) -> float:
+    """Smallest true paired difference detected with probability `power_target` by a two-sided
+    test at `significance_alpha`, given the observed cluster-robust standard error."""
+    df = test.n_clusters - 1
+    critical = student_t.ppf(1 - th.significance_alpha / 2, df) + student_t.ppf(th.power_target, df)
+    return float(critical * test.se)
+
+
+def _power_findings(
+    runs: RunBundle,
+    per_model_item: dict[str, dict[str, list[TrialRecord]]],
+    th: Thresholds,
+) -> list[Finding]:
+    """QA-STATS-006: the resolution of the eval, i.e. the paired difference it can detect."""
+    rows = []
+    for a, b in combinations(sorted(per_model_item), 2):
+        shared = sorted(set(per_model_item[a]) & set(per_model_item[b]))
+        if len(shared) < MIN_SHARED_ITEMS:
+            continue
+        diffs, clusters = _paired_diffs(runs, per_model_item[a], per_model_item[b], shared)
+        test = cluster_mean_test(diffs, clusters, th.min_clusters_for_inference)
+        if test.n_clusters < th.min_clusters_for_inference or not math.isfinite(test.se):
+            continue
+        mdd = _minimum_detectable_difference(test, th)
+        rows.append({"pair": [a, b], "items": len(shared), "clusters": test.n_clusters, "mdd": mdd})
+    if not rows:
+        return []
+    worst = max(rows, key=lambda r: r["mdd"])
+    bounded = all(0.0 <= tr.score <= 1.0 for tr in runs.trials if tr.score is not None)
+    limit = th.max_detectable_difference
+    underpowered = bounded and limit is not None and worst["mdd"] > limit
+    return [
+        Finding(
+            rule_id="QA-STATS-006",
+            pillar="stats_provenance",
+            severity=Severity.WARNING if underpowered else Severity.DISCLOSURE,
+            evidence_kind=EvidenceKind.STATISTICAL,
+            title=f"Eval resolution: detects paired differences of {worst['mdd']:.3g} or more",
+            summary=(
+                f"With the observed cluster-robust variance, the hardest model pair to separate "
+                f"({worst['pair']}, {worst['items']} items in {worst['clusters']} clusters) needs a "
+                f"true difference of {worst['mdd']:.3g} to be detected with "
+                f"{100 * th.power_target:.0f}% power at alpha={th.significance_alpha}. Smaller gaps "
+                "between models are not resolvable by this eval."
+                + (f" This exceeds the configured maximum of {limit}." if underpowered else "")
+            ),
+            remediation=(
+                "Add items (resolution scales with 1/sqrt(clusters)), run several rollouts per "
+                "item to cut sampling noise, and report differences below this level as ties."
+            ),
+            scope=runs.name,
+            metrics={"max_mdd": round(worst["mdd"], 4), "pairs": len(rows)},
+            witness={"pairs": [{**r, "mdd": round(r["mdd"], 4)} for r in rows[:20]]},
+        )
+    ]
+
+
 def _ranking_claim_findings(
     runs: RunBundle,
     per_model_item: dict[str, dict[str, list[TrialRecord]]],
@@ -55,12 +130,7 @@ def _ranking_claim_findings(
                 )
             )
             continue
-        sign = 1.0 if runs.higher_is_better else -1.0
-        diffs = [
-            sign * (np.mean([t.score for t in ma[i]]) - np.mean([t.score for t in mb[i]]))
-            for i in shared
-        ]
-        clusters = [ma[i][0].cluster or i for i in shared]
+        diffs, clusters = _paired_diffs(runs, ma, mb, shared)
         tested.append(
             (
                 better,
@@ -133,6 +203,7 @@ def audit_stats_and_provenance(runs: RunBundle | None, thresholds: Thresholds) -
         )
 
     findings.extend(_ranking_claim_findings(runs, per_model_item, thresholds))
+    findings.extend(_power_findings(runs, per_model_item, thresholds))
 
     # 3. Aggregation weighting sensitivity (equal-task vs equal-dataset ranking flip)
     models = sorted(per_model_item)

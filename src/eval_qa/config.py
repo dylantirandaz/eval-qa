@@ -69,6 +69,10 @@ class Thresholds:
 
     # Pillar 6: Stats & provenance
     significance_alpha: float = 0.05
+    # Power analysis: resolution is always disclosed. Set max_detectable_difference (0-1 score
+    # scale, e.g. 0.05) to make an eval that cannot resolve that gap a WARNING.
+    power_target: float = 0.8
+    max_detectable_difference: float | None = None
     headroom_weight_ratio_blocker: float = 2.5
     sparse_weight_ratio_blocker: float = 5.0
     bootstrap_resamples: int = 2000

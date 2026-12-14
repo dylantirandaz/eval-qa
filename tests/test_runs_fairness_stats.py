@@ -57,7 +57,9 @@ def test_clean_multi_model_run_bundle_has_zero_blockers_or_warnings():
         + audit_fairness_and_gaming(rb, th)
         + audit_stats_and_provenance(rb, th)
     )
-    assert all_findings == []
+    gating = [f for f in all_findings if f.severity.value in ("BLOCKER", "WARNING")]
+    assert gating == []
+    assert {f.rule_id for f in all_findings} <= {"QA-STATS-006"}  # resolution disclosure only
 
 
 def test_catches_rnaknowledgebench_and_adversarybench_run_defects():
