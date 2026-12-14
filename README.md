@@ -61,7 +61,7 @@ trials_jsonl = "runs/trials.jsonl"   # + transcript, error, stop_reason, success
 canary_guid = "..."
 
 [options.scorer]
-callable = "grading/score.py:grade"  # fn(answer_text, label, ctx) -> reward dict
+callable = "grading/score.py:grade"  # fn(answer_text, label, ctx) returning a reward dict
 primary_metric = "accuracy"
 ```
 
@@ -70,6 +70,40 @@ The gate never passes vacuously:
 - If nothing runs, the result is `QA-GATE-001`.
 - If a pillar in `required_pillars` is skipped for missing inputs, the result is `QA-GATE-002`.
 - Every skip and its reason appears in the report.
+
+## Independent Auditing and Private-Data Attestation
+
+Most benchmarks keep held-out test items private. `eval-qa` supports two complementary workflows so coverage is always transparent and private test data never needs to leave the benchmark owner's machine:
+
+### 1. Zero-config public repo audit (`eval-qa audit`)
+
+Point `eval-qa` at any benchmark repository, Harbor export directory, or `evalqa.toml` with no setup:
+
+```bash
+eval-qa audit /path/to/benchmark-repo --md-out scorecard.md --attest-out attestation.json
+# Optionally overlay local items or run traces:
+eval-qa audit /path/to/benchmark-repo --items data/items.jsonl --trials runs/trials.jsonl
+```
+
+`eval-qa audit` auto-detects the layout (`evalqa.toml`, PhenoBench, Harbor exports, or generic Compose/public-dir/secret scanning) and prints a **9-pillar Coverage Scorecard** marking every pillar `PASS`, `FAIL`, or `UNVERIFIED` (with the exact reason it could not be checked). Missing private data never looks like a clean pass.
+
+### 2. Zero-leakage self-attestation (`eval-qa attest` and `eval-qa verify-attestation`)
+
+Benchmark owners run `eval-qa attest` locally against their private test set and publish the sanitized `attestation.json` receipt alongside their release:
+
+```bash
+# Run locally by the benchmark owner on private data:
+eval-qa attest -c evalqa.toml --out attestation.json --scorecard-out scorecard.md
+
+# Verified by any third-party auditor without accessing private data:
+eval-qa verify-attestation attestation.json \
+  --require-pillar scorer_fuzz \
+  --require-pillar splits_leakage \
+  --require-pillar shortcuts \
+  --min-verified 3
+```
+
+By construction, `attestation.json` contains **zero** private data: it strips `Finding.witness`, `Finding.summary`, `Finding.title`, `Finding.scope`, `Finding.metrics`, and local absolute paths, recording only the `eval-qa` version, git commit and dirty state, SHA-256 hashes of audited files, explicit per-pillar `PASS` / `FAIL` / `UNVERIFIED` status, sanitized rule IDs with waiver reasons, and a canonical `receipt_sha256` tamper-evident digest (for cryptographic origin proof, generate the receipt in CI or sign it with Sigstore/GPG).
 
 ### Optional LLM transcript judge
 

@@ -149,8 +149,14 @@ Built-in adapters:
 - **`harbor`:** exported task dirs. Each `solve.sh` oracle becomes a task check.
 - **`phenobench`:** a worked example.
 
-Graders are called as `fn(answer_text_or_None, label, context) -> dict`, where the dict holds the reward metrics, plus an optional `valid` key.
+Graders are called as `fn(answer_text_or_None, label, context)` returning a `dict`, where the dict holds the reward metrics, plus an optional `valid` key.
 
-## 6. Self-test
+## 6. Coverage Scorecard, Zero-Config Audit, and Zero-Leakage Attestation
+
+- **`eval-qa audit <path>`** auto-discovers `evalqa.toml`, PhenoBench repositories, Harbor export directories, or generic benchmark repos (Docker Compose files, `public/` and `private/` directories, nested Harbor exports, and secret scanning) and renders a 9-pillar Coverage Scorecard where every pillar is explicitly marked `PASS`, `FAIL`, or `UNVERIFIED`.
+- **`eval-qa attest -c evalqa.toml --out attestation.json`** runs the audit locally and writes a sanitized receipt containing only tool version, git commit and dirty state, repo-relative SHA-256 digests of audited files, the 9-pillar Coverage Scorecard, sanitized finding entries (`rule_id`, `pillar`, `severity`, `evidence_kind`, `waived`, `waiver_reason`), and a canonical `receipt_sha256` integrity digest. Private prompts, entity IDs, labels, transcripts, witnesses, and absolute local paths are stripped by construction.
+- **`eval-qa verify-attestation <receipt.json>`** checks `receipt_sha256` tamper integrity, zero blockers, clean git status (unless `--allow-dirty`), expected commit SHA, minimum verified pillar count, required `PASS` pillars (rejecting both `FAIL` and `UNVERIFIED`), and optional expected artifact hashes.
+
+## 7. Self-test
 
 `eval-qa selftest` runs `selftest.corpus()` (seeded defects plus clean controls) and a null-data simulation. When a real benchmark bug slips through, reproduce it in miniature as a new `Case`. This builds the regression suite, which is also the measure of recall.
