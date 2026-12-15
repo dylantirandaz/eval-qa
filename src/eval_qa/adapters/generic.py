@@ -50,6 +50,7 @@ from eval_qa.schema import (
     IntegritySpec,
     ItemRecord,
     RepoKnowledge,
+    RubricItem,
     RunBundle,
     SandboxSpec,
     ScorerSpec,
@@ -132,6 +133,16 @@ def _attach_task_code(
     return out
 
 
+def _rubric_from_row(r: dict[str, Any]) -> tuple[RubricItem, ...]:
+    return tuple(
+        RubricItem(
+            text=" ".join([str(c.get("rubric", "")), *map(str, c.get("criterion", []))]).strip(),
+            weight=c.get("weight", 0),
+        )
+        for c in r.get("rubric") or []
+    )
+
+
 def _item_from_row(r: dict[str, Any]) -> ItemRecord:
     cls = r.get("classes")
     return ItemRecord(
@@ -146,6 +157,7 @@ def _item_from_row(r: dict[str, Any]) -> ItemRecord:
         label=r.get("label"),
         classes=tuple(cls) if cls else None,
         choices=tuple(map(str, r["choices"])) if r.get("choices") else None,
+        rubric=_rubric_from_row(r),
         dataset=r.get("dataset"),
         reference_score=r.get("reference_score"),
         ceiling_score=r.get("ceiling_score"),

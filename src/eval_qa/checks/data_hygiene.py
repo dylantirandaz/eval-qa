@@ -360,6 +360,47 @@ def _unspecified_statement_findings(dataset: DatasetBundle, th: Thresholds) -> l
     ]
 
 
+def _rubric_problems(item: ItemRecord, th: Thresholds) -> list[str]:
+    weights = [r.weight for r in item.rubric]
+    problems = []
+    if any(not isinstance(w, (int, float)) or w <= 0 for w in weights):
+        problems.append("non-positive criterion weight")
+    if any(not r.text for r in item.rubric):
+        problems.append("empty criterion")
+    texts = [normalize_text(r.text) for r in item.rubric]
+    if len(set(texts)) < len(texts):
+        problems.append("repeated criterion")
+    total = sum(w for w in weights if isinstance(w, (int, float)) and w > 0)
+    if len(weights) >= th.min_rubric_items_for_share and total > 0:
+        if max(weights) / total > th.max_rubric_item_share:
+            problems.append("one criterion carries over half the score")
+    return problems
+
+
+def _rubric_findings(dataset: DatasetBundle, th: Thresholds) -> list[Finding]:
+    """QA-DATA-008: rubrics that cannot score faithfully (bad weights, empty or repeated criteria)."""
+    broken = [
+        {"item_id": it.item_id, "problems": problems}
+        for it in dataset.items
+        if it.rubric and (problems := _rubric_problems(it, th))
+    ]
+    if not broken:
+        return []
+    return [
+        _finding(
+            "QA-DATA-008",
+            Severity.WARNING,
+            f"{len(broken)} rubric(s) with scoring problems",
+            "Some rubrics have non-positive or empty criteria, repeated criteria, or a single "
+            "criterion that decides the score.",
+            "Fix the weights and criteria so the score reflects the whole task.",
+            scope=dataset.name,
+            metrics={"items": len(broken)},
+            witness={"sample": broken[:WITNESS_LIMIT]},
+        )
+    ]
+
+
 def _repeated_fix_findings(dataset: DatasetBundle) -> list[Finding]:
     """QA-DATA-007: different task ids with the same reference solution and tests, as happens
     when a repository is renamed or a fix is backported. The fix is counted more than once."""
@@ -394,4 +435,5 @@ def audit_data_hygiene(dataset: DatasetBundle | None, thresholds: Thresholds) ->
         *_malformed_item_findings(dataset),
         *_unspecified_statement_findings(dataset, thresholds),
         *_repeated_fix_findings(dataset),
+        *_rubric_findings(dataset, thresholds),
     ]

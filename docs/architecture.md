@@ -42,6 +42,7 @@ Items are normalized (case, accents, punctuation, whitespace) over prompt plus a
 | `QA-DATA-004` | HEURISTIC (WARNING) | Near-identical items with different labels: a wrong label, or an intentional minimal pair to confirm. |
 | `QA-DATA-006` | HEURISTIC (WARNING) | Agent tasks whose statement is shorter than `min_statement_chars` (default 40), such as `Release v0.7.0`. |
 | `QA-DATA-007` | PROOF (WARNING) | Different task ids with an identical reference solution and test change: renamed repositories or backports count one fix several times. |
+| `QA-DATA-008` | PROOF (WARNING) | Rubric graders with non-positive or empty criteria, repeated criteria, or one criterion above half the total weight. |
 | `QA-DATA-005` | PROOF | Malformed items: gold label outside the classes or duplicate options (BLOCKER); empty prompt, empty option, missing label, option/class count mismatch (WARNING). |
 
 ### Task validity (`task_validity`)
@@ -190,6 +191,7 @@ Input: per-item `test_sources` (generic adapter: `test_files` or inline `test_so
 | `QA-SPEC-004` | STATISTICAL (WARNING) | Across at least 2 models, attempts passing >= `spec_near_correct_share` of a task's other tests fail this test in >= `spec_test_fail_share` of cases. |
 | `QA-SPEC-005` | HEURISTIC (WARNING) | SWE-style items (`solution_patch`): tests use a name the reference solution adds, the statement never gives, and the pre-existing tests do not use. |
 | `QA-SPEC-006` | HEURISTIC (WARNING) | Tests assert a message that only the reference solution introduces and the statement never states. |
+| `QA-SPEC-007` | HEURISTIC (WARNING) | A rubric scores a deliverable file (xlsx, docx, pptx, csv, pdf) by name that neither the prompt nor the shipped files mention. |
 
 ### Harness integrity (`harness_integrity`)
 

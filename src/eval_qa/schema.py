@@ -72,6 +72,14 @@ class RepoKnowledge:
     packages: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True)
+class RubricItem:
+    """One weighted criterion of a rubric grader; `text` joins the question and its sub-criteria."""
+
+    text: str
+    weight: float
+
+
 @dataclass
 class ItemRecord:
     """One benchmark item across any task kind (binary, multiclass, distribution, continuous, quantiles, agent)."""
@@ -96,6 +104,8 @@ class ItemRecord:
     # SWE-style tasks: the reference solution and the test change, as unified diffs
     solution_patch: str | None = None
     test_patch: str | None = None
+    # Rubric-graded tasks: the weighted criteria a grader scores the output against
+    rubric: tuple[RubricItem, ...] = ()
     dataset: str | None = None
     reference_score: float | None = None
     ceiling_score: float | None = None

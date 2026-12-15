@@ -61,6 +61,12 @@ RULES = {
         "before the task, and that the tests do not create.",
         "State every output path and format the tests check.",
     ),
+    "QA-SPEC-007": (
+        "Rubric scores a file the prompt never names",
+        "The rubric checks a deliverable by file name that neither the prompt nor the task's "
+        "files mention, so a correct deliverable under another name can lose credit.",
+        "Name every required deliverable in the prompt, or make the rubric name-agnostic.",
+    ),
     "QA-SPEC-005": (
         "Tests use names only the reference solution introduces",
         "Tests call functions, classes or methods that the reference solution adds and the "
@@ -74,6 +80,19 @@ RULES = {
         "Quote the message in the statement, or assert on the error type.",
     ),
 }
+
+
+DELIVERABLE_FILE = re.compile(
+    r"(?<![\w.\-])[A-Za-z0-9][\w\-]*\.(?:xlsx|docx|pptx|csv|pdf)\b", re.IGNORECASE
+)
+
+
+def _rubric_gaps(item: ItemRecord) -> list[str]:
+    """Deliverable files the rubric scores but neither the prompt nor the shipped files name."""
+    shipped = {str(f).lower() for f in item.visible_metadata.get("files", [])}
+    prompt = item.prompt.lower()
+    named = {m.lower() for r in item.rubric for m in DELIVERABLE_FILE.findall(r.text)}
+    return sorted(f for f in named if f not in prompt and f not in shipped)
 
 
 def _python_sources(item: ItemRecord) -> dict[str, str]:
@@ -153,6 +172,8 @@ def item_gaps(item: ItemRecord) -> dict[str, list[str]]:
     repo = item.repo
     facts = analyze_tests(_python_sources(item), repo.packages if repo else frozenset())
     gaps: dict[str, list[str]] = {}
+    if unnamed := _rubric_gaps(item):
+        gaps["QA-SPEC-007"] = unnamed
     if item.solution_patch:
         gaps.update(_solution_gaps(item, facts))
         if repo is None:  # without the codebase, pre-existing messages and paths look unstated
@@ -178,7 +199,7 @@ def item_gaps(item: ItemRecord) -> dict[str, list[str]]:
 def _static_findings(dataset: DatasetBundle) -> list[Finding]:
     by_rule: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in dataset.items:
-        if not _python_sources(item):
+        if not _python_sources(item) and not item.rubric:
             continue
         for rule, values in item_gaps(item).items():
             by_rule[rule].append({"item_id": item.item_id, "missing": values[:WITNESS_LIMIT]})
@@ -256,7 +277,9 @@ def _behavioral_findings(runs: RunBundle, th: Thresholds) -> list[Finding]:
 
 
 def has_spec_signal(dataset: DatasetBundle | None, runs: RunBundle | None) -> bool:
-    has_tests = dataset is not None and any(_python_sources(it) for it in dataset.items)
+    has_tests = dataset is not None and any(
+        _python_sources(it) or it.rubric for it in dataset.items
+    )
     has_results = runs is not None and any(tr.test_results for tr in runs.trials)
     return has_tests or has_results
 

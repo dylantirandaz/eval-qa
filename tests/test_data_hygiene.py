@@ -7,7 +7,7 @@ import time
 
 from eval_qa.checks.data_hygiene import audit_data_hygiene, normalize_text
 from eval_qa.config import Thresholds
-from eval_qa.schema import DatasetBundle, ItemRecord, Severity
+from eval_qa.schema import DatasetBundle, ItemRecord, RubricItem, Severity
 
 TH = Thresholds()
 WORDS = (
@@ -162,3 +162,25 @@ def test_same_fix_under_two_task_ids_is_flagged():
         _agent_item("other__repo-2", "Add a --verbose flag to the CLI entry point as described.", "Q", "U"),
     ])  # fmt: skip
     assert found["QA-DATA-007"].witness["groups"] == [["old__repo-1", "new__repo-1"]]
+
+
+def _rubric_task(rubric):
+    return ItemRecord("r", "jobs", "test", "agent", prompt="Prepare the quarterly report in full.",
+                      rubric=tuple(RubricItem(t, w) for t, w in rubric))  # fmt: skip
+
+
+def test_rubric_with_bad_weights_and_repeats_is_flagged():
+    found = _hygiene_rules([
+        _rubric_task([("Totals match", 0), ("Totals match", 3), ("Chart present", 2)]),
+        _rubric_task([("Totals match", 5), ("Chart present", 4), ("Memo present", 3)]),
+    ])  # fmt: skip
+    assert [w["item_id"] for w in found["QA-DATA-008"].witness["sample"]] == ["r"]
+    assert found["QA-DATA-008"].metrics["items"] == 1
+
+
+def test_one_criterion_deciding_the_score_is_flagged():
+    found = _hygiene_rules([_rubric_task([("A", 10), ("B", 1), ("C", 1)])])
+    assert (
+        "one criterion carries over half the score"
+        in found["QA-DATA-008"].witness["sample"][0]["problems"]
+    )

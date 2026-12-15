@@ -9,7 +9,7 @@ import textwrap
 from eval_qa.adapters import generic
 from eval_qa.checks.task_spec import audit_task_spec, item_gaps
 from eval_qa.config import AuditConfig, Thresholds
-from eval_qa.schema import DatasetBundle, ItemRecord, RunBundle, Severity, TrialRecord
+from eval_qa.schema import DatasetBundle, ItemRecord, RubricItem, RunBundle, Severity, TrialRecord
 from eval_qa.test_analysis import scan_repo
 
 TH = Thresholds()
@@ -239,3 +239,26 @@ def test_attributes_the_test_assigns_and_hyphenated_statement_words_are_not_flag
                       test_sources={"tests/test_humidity.py": tests},
                       solution_patch=patch, test_patch=TEST_PATCH)  # fmt: skip
     assert "QA-SPEC-005" not in item_gaps(item)
+
+
+def _rubric_item(prompt, rubric, files=()):
+    return ItemRecord("job-1", "jobs", "test", "agent", prompt=prompt,
+                      visible_metadata={"files": list(files)},
+                      rubric=tuple(RubricItem(t, w) for t, w in rubric))  # fmt: skip
+
+
+def test_rubric_scoring_an_unnamed_deliverable_is_flagged():
+    item = _rubric_item(
+        "Deliver a corrected version of the billing data and an error log.",
+        [("Does the response produce a corrected_billing_data.csv fixing all errors?", 8)],
+    )
+    assert item_gaps(item) == {"QA-SPEC-007": ["corrected_billing_data.csv"]}
+
+
+def test_rubric_files_named_in_the_prompt_or_shipped_are_not_flagged():
+    item = _rubric_item(
+        'Write "report.xlsx" using cases.csv.',
+        [("Does report.xlsx total the cases in cases.csv?", 5), ("Is notes.pdf cited?", 2)],
+        files=["notes.pdf"],
+    )
+    assert item_gaps(item) == {}
